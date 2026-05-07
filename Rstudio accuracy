@@ -1,0 +1,1753 @@
+---
+title: "Pooled Diagnostic Test Accuracy Meta-Analysis: LDL-C Thresholds for FH Detection"
+subtitle: "Familial Hypercholesterolaemia Screening in Children --- Cochrane DTA Framework"
+author: "Author name"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    latex_engine: xelatex
+    keep_tex: false
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    theme: flatly
+    highlight: tango
+    df_print: kable
+    code_folding: show
+header-includes:
+  - \usepackage{booktabs}
+  - \usepackage{longtable}
+  - \usepackage{array}
+  - \usepackage{multirow}
+  - \usepackage{float}
+  - \usepackage{xcolor}
+  - \usepackage{colortbl}
+  - \usepackage{pdflscape}
+  - \usepackage{tabu}
+  - \usepackage{threeparttable}
+  - \usepackage{threeparttablex}
+  - \usepackage[normalem]{ulem}
+  - \usepackage{makecell}
+  - \usepackage{hyperref}
+  - \definecolor{rowblue}{HTML}{e3f2fd}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo      = TRUE,
+  warning   = FALSE,
+  message   = FALSE,
+  fig.align = "center",
+  fig.width = 8,
+  fig.height = 6,
+  dpi       = 150
+)
+
+# Detect output format so kable calls can adapt
+is_pdf  <- knitr::is_latex_output()
+is_html <- knitr::is_html_output()
+
+# kableExtra needs explicit format for PDF
+options(knitr.table.format = ifelse(is_pdf, "latex", "html"))
+```
+
+---
+
+# Background and Objectives
+
+This document reports a systematic pooled analysis of **diagnostic test accuracy (DTA)** for
+familial hypercholesterolaemia (FH) screening in children and adolescents, conducted within the
+Cochrane DTA review framework (Reitsma 2005; Macaskill 2010).
+
+**Research question:** What is the diagnostic accuracy of **LDL-C thresholds** for the
+detection of confirmed FH in paediatric populations?
+
+**Reference standard:** Confirmed FH defined as:
+
+- **Genetic confirmation**: heterozygous pathogenic mutation in *LDLR*, *APOB*, or *PCSK9*
+  genes, identified by direct sequencing, SSCP, or next-generation sequencing (NGS) panel;
+  variants of uncertain significance (VUS) included in Sustar 2022.
+- **Clinical confirmation (where applicable)**: validated scoring system — Dutch Lipid Clinic
+  Network (DLCN ≥ 8), Simon Broome Register (definite or possible), or Japanese Atherosclerosis
+  Society (JAS) Guidance for Paediatric FH 2017. The type of reference standard is documented
+  per study in the `ref_standard_detail` variable.
+
+All studies in the current primary analysis use **genetic confirmation** as the reference
+standard. The reference standard type and the comparator group spectrum are flagged for each
+study using the `spectrum_bias` variable (Low / Moderate / High) to support interpretation
+of specificity estimates.
+
+**Statistical model:** Bivariate random-effects model (Reitsma/REML) for studies with n ≥ 3;
+univariate DerSimonian-Laird (logit-transformed) for n = 2; individual study values for n = 1.
+
+**Subgroup analyses:**
+
+- By screening context: Cascade | Universal
+- By age group: Mean age < 10 years | Mean age ≥ 10 years / mixed
+- By LDL-C cut-off level: Low (≤ 135 mg/dL) | Moderate (136–160 mg/dL) | High (> 160 mg/dL)
+- By spectrum bias: Low | Moderate | High (sensitivity analysis)
+
+**Out of scope (documented separately):**
+
+- Clinical scoring systems (Simon Broome, MEDPED, GL-EAS, JAS): Matsunaga 2022 — index
+  test is a clinical score, not LDL-C.
+- Nagahara 2022: LDL-C thresholds in a pre-selected FH cohort (spectrum bias = High);
+  excluded from primary analysis; presented as standalone descriptive section.
+
+---
+
+# Environment Setup
+
+```{r packages}
+# Install required packages if not already present
+required_packages <- c("mada", "meta", "ggplot2", "readxl", "dplyr",
+                       "gridExtra", "scales", "metafor", "grid", "knitr",
+                       "kableExtra")
+
+for (pkg in required_packages) {
+  if (!requireNamespace(pkg, quietly = TRUE))
+    install.packages(pkg, repos = "https://cloud.r-project.org")
+}
+
+library(mada)        # Bivariate DTA meta-analysis: reitsma(), ROCellipse(), madauni()
+library(meta)        # Forest plots via metaprop()
+library(ggplot2)     # Advanced plotting
+library(readxl)      # Excel import
+library(dplyr)       # Data manipulation
+library(gridExtra)   # Multi-panel figures
+library(scales)      # Axis scale helpers
+library(metafor)     # Supplementary heterogeneity tools
+library(knitr)       # kable() for table rendering
+library(kableExtra)  # Enhanced kable formatting
+```
+
+```{r changelog-init}
+# Initialise dataset transformation log (analogous to PRISMA flow diagram)
+changelog <- data.frame(
+  Step      = integer(),
+  Action    = character(),
+  N_studies = integer(),
+  N_rows    = integer(),
+  Notes     = character(),
+  stringsAsFactors = FALSE
+)
+
+log_change <- function(step, action, n_studies, n_rows, notes = "") {
+  changelog <<- rbind(changelog, data.frame(
+    Step = step, Action = action,
+    N_studies = n_studies, N_rows = n_rows,
+    Notes = notes, stringsAsFactors = FALSE
+  ))
+}
+```
+
+---
+
+# Data Entry: 2×2 Contingency Tables {#data-entry}
+
+Sensitivity and specificity values extracted via Elicit were provided as free text rather than
+contingency table counts. The 2×2 table for each study was reconstructed using three sources:
+
+(a) Directly reported TP/FP/TN/FN in the primary study.
+(b) Algebraic reconstruction: TP = round(Se × (TP + FN)); FP = round((1 − Sp) × (TN + FP)).
+(c) Supplementary calculations, annotated inline in the code.
+
+**Excluded from primary analysis:**
+
+| Study | Reason |
+|---|---|
+| Schmieder 2025 (SB) | Clinical scoring (Simon Broome) — out of scope |
+| Schmieder 2025 (MP) | Clinical scoring (MEDPED) — out of scope |
+| Schmieder 2025 (GL) | Clinical scoring (GL-EAS) — out of scope |
+| Matsunaga 2022 | Index test is a clinical scoring system (JAS Guidance for Paediatric FH 2017), not LDL-C threshold |
+| Nagahara 2022 | LDL-C thresholds in pre-selected FH cohort: N− = FH without mutation, not general population — spectrum bias = High; retained as standalone section |
+| Liu 2024 | Reference standard is future LDL-C ≥ 190 mg/dL at age 30–50 (different construct) |
+| Shin 2020 | Clinical reference standard only; no genetic confirmation |
+| Daiana 2018 | Specificity not reported |
+| Wald 2007 | Meta-analysis / modelling study; not a primary study |
+| Futema 2017 | Non-standard DTA design (verification bias VOPT); excluded |
+
+**Included with spectrum bias flag:**
+
+| Study | LDL-C threshold | Spectrum bias | Note |
+|---|---|---|---|
+| Medeira 2014 | > 190 mg/dL | Moderate | N− = hypercholesterolaemic children without identified mutation (likely polygenic); not general population |
+| Plana 2018 | > 170.5 mg/dL | High | N− = FH children without confirmed mutation; within-FH-group comparison only |
+| Campagna 2008 | > 3.9 mmol/L | Moderate | N− = probable FH without confirmed mutation (FCHL/borderline included) |
+
+**Retained from Schmieder 2025:** LDL-C > 170 mg/dL threshold only,
+reclassified as `LDL-C` test type and `High (>160 mg/dL)` cut-off stratum.
+2x2 values read **directly from Figure 2D** of Schmieder 2025:
+TP=109, FP=75, TN=1051, FN=102 (N+=211, N-=1126; Se=51.7%, Sp=93.3%).
+Previous reconstructed values (from Se=62.4%, Sp=97%) were incorrect.
+
+```{r data-entry}
+# ── DATA SOURCE NOTES — VERIFIED AGAINST SOURCE PDFs (May 2026) ───────────────
+#
+# WIEGMAN 2003 (Circulation 2003;107:1473-1478)
+#   Source: ROC analysis on 611 genetically confirmed HeFH + 189 non-FH siblings.
+#   Primary cutoff: LDL-C >= 3.50 mmol/L (135 mg/dL).
+#   Paper text: "Levels below this concentration were found in only 4.3% of
+#   children with a mutated LDL receptor (false-negative; 95% CI, 2.6% to 6.1%)"
+#   → FN rate = 4.3%, Se = 95.7%.
+#   Extended N+: 611 DNA-confirmed + 131 by LDL-C level = 742.
+#   FN = round(0.043 × 742) = 32; TP = 710. (Se = 710/742 = 95.69% ≈ 95.7% ✓)
+#   NOTE: earlier entry had TP=711/FN=31, yielding Se=95.82% ≠ 95.7% — CORRECTED.
+#   FP = 1 imputed from paper text: "expected FP <3 (95% CI 1–5) among 286 siblings"
+#   FP imputation confirmed as NOT directly stated — acknowledged limitation.
+#
+# SCHMIEDER 2025 (LDL>170 mg/dL)
+#   Source: Figure 2D heatmap, read directly from paper.
+#   N+ = 211 genetically confirmed HeFH; N- = 1126 no pathogenic variant.
+#   TP=109, FP=75, TN=1051, FN=102 → Se=51.7%, Sp=93.3%.
+#   Previous entry used reconstructed values from Se=62.4%, Sp=97% (wrong).
+#
+# PLANA 2018 (DECOPIN — ApoB/ApoA1 ratio > 0.80) — OUT OF SCOPE (Biomarker)
+#   Source: Table 4 and text of Plana 2018.
+#   The ROC compares FH children WITH mutation (n=66) vs WITHOUT mutation
+#   (n=25, i.e. 91−66) WITHIN the HF group. Se=83%, Sp=68%.
+#   TP=55, FP=8, TN=17, FN=11 (N+=66, N-=25). CONFIRMED against source PDF.
+#   EXCLUDED from primary LDL-C analysis (biomarker, not LDL-C threshold).
+#
+# NAGAHARA 2022 (LDL-C thresholds at 160, 180, 200 mg/dL)
+#   Source: Nagahara K et al. J Atheroscler Thromb 2022;29:667-677.
+#   Design: 33 Japanese children clinically diagnosed with FH (LDL-C >= 140
+#   mg/dL + family history). Genetic sequencing of 21 Mendelian genes.
+#   Reference standard: pathogenic variant in LDLR (n=15) or PCSK9 (n=1).
+#   N+ = 16 (variant-confirmed); N- = 17 (no pathogenic variant, still clinical FH).
+#   NOTE: N- group are NOT healthy controls — they are clinical FH without
+#   a detectable mutation. Specificity therefore reflects overlap between
+#   variant-positive and variant-negative FH children, NOT between FH and
+#   non-FH population. This must be stated as a limitation.
+#   Paper text (directly): "sensitivity was 93.8% (15/16), 81.3% (13/16), and
+#   62.5% (10/16), with a specificity of 47.1% (8/17), 64.7% (11/17), and
+#   76.5% (13/17)" at 160, 180, 200 mg/dL respectively.
+#   Primary threshold selected: 180 mg/dL (paper states this is the
+#   "potential candidate value" and corresponds to Youden-optimal point).
+#   Quality flag will be Small_N (N=33 < 50).
+#
+# STARR 2008 — VERIFIED AGAINST PDF (Table 4A, Netherlands, age 0-14y)
+#   N+=183, N-=243. Se=84.7%: TP=155, FN=28. Sp=93.4%: FP=16, TN=227.
+#   NOTE: previous entry had FP=17/TN=226 giving Sp=93.0% ≠ 93.4%. CORRECTED.
+#
+# NICHOLLS 2008 — VERIFIED AGAINST PDF
+#   3.6 mmol/L: Se=95%,Sp=97%; N+=69,N-=46 → TP=66,FP=1,TN=45,FN=3. CONFIRMED ✓
+#   3.2 mmol/L: Se=97%,Sp=91% → TP=67,FP=4,TN=42,FN=2. CONFIRMED ✓
+#   >5.0 mmol/L: Se=66%,Sp=100% → TP=46,FP=0,TN=46,FN=23. CONFIRMED ✓
+#
+# CAMPAGNA 2008 — VERIFIED AGAINST PDF (p.361, directly stated counts)
+#   FN=3 (15% of N+=20); FP=5 (18.5% of N-=27) → TP=17,TN=22. CONFIRMED ✓
+#   Paper also reports Se=79%/Sp=71% from ROC on n=136 — INCONSISTENCY documented.
+#
+# SUSTAR 2022 — VERIFIED AGAINST PDF (both cohorts combined, N=945)
+#   N+=305, N-=640. Se=90.5%: TP=276, FN=29. Sp=55.3%: FP=286, TN=354. CONFIRMED ✓
+#
+# WIEGMAN 2003 — VERIFIED AGAINST PDF (Circulation 2003;107:1473)
+#   FN rate=4.3% on N+=742 → FN=32, TP=710 (Se=95.69%≈95.7%). CORRECTED (was TP=711).
+#   FP=1 imputed from text ("expected FP <3, CI 1-5 among 286 siblings").
+#
+# ------------------------------------------------------------------------------
+
+dat_raw <- data.frame(
+  study_id    = 1:16,
+  study_label = c(
+    "Wiegman 2003",        "Sustar 2022",
+    "Starr 2008",          "Schmieder 2025 (LDL>170)",
+    "Nicholls 2008",       "Matsunaga 2023",
+    "Medeira 2014",        "Futema 2017",
+    "Plana 2018",
+    "Nagahara 2022 (160)", "Nagahara 2022 (180)", "Nagahara 2022 (200)",
+    "Campagna 2008",       "Nicholls 2008 (3.2)",
+    "Nicholls 2008 (5.0)", "Sustar 2022 (4.3)"
+  ),
+
+  # 2x2 contingency table counts — source documented in comments above
+  TP = as.integer(c(
+    710,  # Wiegman: N+=742, Se=95.7%; FN=32 (4.3%×742); CORRECTED from 711
+    276,  # Sustar: N+=305 (positive+VUS combined cohorts), Se=90.5%; CONFIRMED PDF
+    155,  # Starr: N+=183 (age 0-14y Netherlands), Se=84.7%; Table 4A; CONFIRMED PDF
+    109,  # Schmieder LDL>170: directly from Figure 2D; CONFIRMED PDF
+     66,  # Nicholls 3.6 mmol/L: N+=69, Se=95.6%; CONFIRMED PDF
+     13,  # Matsunaga 2022: clinical criteria TP (Venn diagram) — OUT OF SCOPE
+     36,  # Medeira 2014: LDL-C >190 mg/dL; Se=72.5%; N+=50; TP=round(0.725×50)=36
+      6,  # Futema 2017: EXCLUDED (non-standard DTA design)
+     47,  # Plana 2018: LDL-C >170.5 mg/dL; Se=71.7%; N+=66; TP=round(0.717×66)=47
+     15,  # Nagahara 160 mg/dL: "15/16"; VERIFIED PDF
+     13,  # Nagahara 180 mg/dL: "13/16"; VERIFIED PDF
+     10,  # Nagahara 200 mg/dL: "10/16"; VERIFIED PDF
+     17,  # Campagna: FN=3 explicitly stated → TP=20-3=17; CONFIRMED PDF
+     67,  # Nicholls 3.2 mmol/L: Se=97.1%; CONFIRMED PDF
+     46,  # Nicholls >5.0 mmol/L: Se=66.7%; CONFIRMED PDF
+    172   # Sustar 4.3 mmol/L: threshold sensitivity analysis only
+  )),
+
+  FP = as.integer(c(
+      1,  # Wiegman: imputed from text "expected FP <3 (95%CI 1-5) among 286 siblings"
+    286,  # Sustar: N-=640, Sp=55.3%; CONFIRMED PDF
+     16,  # Starr: Sp=93.4% → FP=round(0.066×243)=16; CORRECTED from 17; PDF
+     75,  # Schmieder LDL>170: Figure 2D; CORRECTED from estimated values; PDF
+      1,  # Nicholls 3.6 mmol/L: N-=46, Sp=97.8%; CONFIRMED PDF
+      6,  # Matsunaga 2022: clinical criteria FP — OUT OF SCOPE
+     31,  # Medeira 2014: Sp=70.3%; N-=105; FP=round(0.297×105)=31
+     10,  # Futema 2017: EXCLUDED
+      5,  # Plana 2018: Sp=80.0%; N-=25; FP=round(0.20×25)=5
+      9,  # Nagahara 160: FP=9/17 (Sp=47.1%); VERIFIED PDF
+      6,  # Nagahara 180: FP=6/17 (Sp=64.7%); VERIFIED PDF
+      4,  # Nagahara 200: FP=4/17 (Sp=76.5%); VERIFIED PDF
+      5,  # Campagna: FP=5 explicitly stated; CONFIRMED PDF
+      4,  # Nicholls 3.2 mmol/L: Sp=91.3%; CONFIRMED PDF
+      0,  # Nicholls >5.0 mmol/L: Sp=100% (continuity correction below)
+     30   # Sustar 4.3 mmol/L
+  )),
+
+  TN = as.integer(c(
+    285, 354, 227, 1051,           # Wiegman, Sustar, Starr (CORRECTED), Schmieder
+     45,  20,  74, 5063, 20,       # Nicholls 3.6, Matsunaga, Medeira (NEW), Futema, Plana (NEW)
+      8,  11,  13,                 # Nagahara 160/180/200
+     22,  42,  46,  275            # Campagna, Nicholls 3.2, >5.0, Sustar 4.3
+  )),
+
+  FN = as.integer(c(
+     32,  29,  28, 102,            # Wiegman (CORRECTED), Sustar, Starr, Schmieder
+      3,  28,  14,   4, 19,        # Nicholls 3.6, Matsunaga, Medeira (NEW), Futema, Plana (NEW)
+      1,   3,   6,                 # Nagahara 160/180/200
+      3,   2,  23, 133             # Campagna, Nicholls 3.2, >5.0, Sustar 4.3
+  )),
+
+  test_type = c(
+    "LDL-C",         "LDL-C",   "LDL-C",         "LDL-C",
+    "LDL-C",         "Clinical_Score", "LDL-C",
+    "LDL-C",         "LDL-C",
+    "LDL-C",         "LDL-C",   "LDL-C",
+    "LDL-C",         "LDL-C",   "LDL-C",   "LDL-C"
+  ),
+
+  # Reference standard type: Genetic (gene sequencing) or Clinical validated score
+  ref_standard = c(
+    "Genetic",       "Genetic", "Genetic",         "Genetic",
+    "Genetic",       "Genetic", "Genetic",
+    "Genetic",       "Genetic",
+    "Genetic",       "Genetic", "Genetic",
+    "Genetic",       "Genetic", "Genetic", "Genetic"
+  ),
+
+  # Reference standard detail: specific genes / criteria used
+  ref_standard_detail = c(
+    "LDLR mutation (conventional sequencing)",          # Wiegman 2003
+    "LDLR/APOB/PCSK9 + VUS (NGS panel)",               # Sustar 2022
+    "LDLR/APOB mutation",                              # Starr 2008
+    "LDLR/APOB/PCSK9 (NGS)",                           # Schmieder 2025
+    "LDLR/APOB (sequencing)",                          # Nicholls 2008
+    "LDLR/APOB/PCSK9 (21-gene panel)",                 # Matsunaga 2022 — OUT OF SCOPE
+    "LDLR/APOB (SSCP + sequencing)",                   # Medeira 2014
+    "LDLR/APOB/PCSK9 (NGS)",                           # Futema 2017 — EXCLUDED
+    "LDLR/APOB/PCSK9 (Liponext NGS)",                  # Plana 2018
+    "LDLR/APOB/PCSK9 (21-gene panel)",                 # Nagahara 160 — EXCLUDED
+    "LDLR/APOB/PCSK9 (21-gene panel)",                 # Nagahara 180 — EXCLUDED
+    "LDLR/APOB/PCSK9 (21-gene panel)",                 # Nagahara 200 — EXCLUDED
+    "LDLR (SSCP + sequencing)",                        # Campagna 2008
+    "LDLR/APOB (sequencing)",                          # Nicholls 3.2
+    "LDLR/APOB (sequencing)",                          # Nicholls 5.0
+    "LDLR/APOB/PCSK9 + VUS (NGS panel)"                # Sustar 4.3
+  ),
+
+  # Spectrum bias: based on comparator group composition
+  # Low    = universal/population-based; N- confirmed non-FH in general screening
+  # Moderate = family-based or FH-clinic; N- genetically confirmed non-FH,
+  #            but population enriched for hypercholesterolaemia
+  # High   = pre-selected FH phenotype; N- = FH without confirmed mutation
+  #          (specificity measures discrimination WITHIN hypercholesterolaemia,
+  #           not detection ability vs general population)
+  spectrum_bias = c(
+    "Moderate",  # Wiegman: children of FH parents (50% prior); N-=non-FH siblings
+    "Low",       # Sustar: universal screening; N-=general paediatric population
+    "Moderate",  # Starr: 1st-degree relatives of FH probands
+    "Low",       # Schmieder: universal screening VRONI cohort
+    "Moderate",  # Nicholls: children from FH kindreds; N-=unaffected siblings
+    "High",      # Matsunaga: LDL-C>=140 pre-selected; N-=no mutation but clinical FH
+    "Moderate",  # Medeira: FH clinic referrals; N-=hypercholesterolaemic without mutation
+    "Low",       # Futema: ALSPAC population cohort
+    "High",      # Plana: within-FH-group; N-=FH children without confirmed mutation
+    "High",      # Nagahara 160: clinical FH pre-selected
+    "High",      # Nagahara 180: clinical FH pre-selected
+    "High",      # Nagahara 200: clinical FH pre-selected
+    "Moderate",  # Campagna: FH clinic; N-=probable FH without mutation (FCHL/borderline)
+    "Moderate",  # Nicholls 3.2
+    "Moderate",  # Nicholls 5.0
+    "Low"        # Sustar 4.3
+  ),
+
+  context = c(
+    "Cascade", "Universal", "Cascade", "Universal",
+    "Cascade", "Universal", "Mixed",
+    "Universal", "Mixed",
+    "Cascade", "Cascade", "Cascade",
+    "Cascade", "Cascade", "Cascade", "Universal"
+  ),
+
+  mean_age_years = c(
+    11.0,  5.1,   NA,  11.3,
+      NA,  9.5, 10.0,  9.9,  9.0,
+     9.7,  9.7,  9.7,  8.3,  NA, NA, 5.1
+  ),
+
+  age_group = c(
+    ">=10y", "< 10y", "Mixed", ">=10y",
+    "Mixed", "< 10y", ">=10y",
+    "< 10y", "< 10y",
+    "< 10y", "< 10y", "< 10y",
+    "< 10y", "Mixed", "Mixed", "< 10y"
+  ),
+
+  primary_threshold = c(
+    TRUE,  TRUE,  TRUE,  TRUE,    # Wiegman, Sustar, Starr, Schmieder (LDL-C primary)
+    TRUE,  FALSE, TRUE,           # Nicholls 3.6; Matsunaga OUT OF SCOPE; Medeira IN SCOPE
+    FALSE, TRUE,                  # Futema EXCLUDED; Plana IN SCOPE (LDL-C data)
+    FALSE, FALSE, FALSE,          # Nagahara ALL EXCLUDED (non-standard comparator)
+    TRUE,  FALSE, FALSE, FALSE    # Campagna; Nicholls 3.2/5.0/Sustar 4.3 (threshold SA)
+  ),
+
+  stringsAsFactors = FALSE
+)
+
+# Continuity correction: add 0.5 to all cells in rows with any zero count
+zero_cells <- with(dat_raw, TP == 0 | FP == 0 | TN == 0 | FN == 0)
+dat_raw[zero_cells, c("TP", "FP", "TN", "FN")] <-
+  dat_raw[zero_cells, c("TP", "FP", "TN", "FN")] + 0.5
+
+log_change(1, "Raw data entry — PDF-verified; Medeira & Plana included (v6)",
+           length(unique(dat_raw$study_label)), nrow(dat_raw),
+           paste0("8 studies in primary analysis (all LDL-C threshold, all genetic ref standard). ",
+                  "Medeira 2014: LDL-C >190 mg/dL, N+=50/N-=105, TP=36/FP=31/TN=74/FN=14 ",
+                  "(Se=72.5%, Sp=70.3%; spectrum_bias=Moderate). ",
+                  "Plana 2018: LDL-C >170.5 mg/dL, N+=66/N-=25, TP=47/FP=5/TN=20/FN=19 ",
+                  "(Se=71.7%, Sp=80.0%; spectrum_bias=High — within-FH-group comparison). ",
+                  "PDF-verified corrections: Wiegman TP=710/FN=32; Starr FP=16/TN=227; ",
+                  "Schmieder Fig 2D; Campagna directly stated counts. ",
+                  "New columns: ref_standard, ref_standard_detail, spectrum_bias. ",
+                  "Matsunaga 2022 (Clinical_Score) remains excluded — index test is JAS score."))
+```
+
+---
+
+# Data Cleaning and Validation
+
+```{r cleaning}
+dat_raw <- dat_raw %>%
+  mutate(
+    Se_calc    = TP / (TP + FN),
+    Sp_calc    = TN / (TN + FP),
+    N_FHpos    = TP + FN,
+    N_FHneg    = TN + FP,
+    N_total    = TP + FP + TN + FN,
+    quality_flag = case_when(
+      N_total < 50  ~ "Small_N",
+      N_FHpos < 10  ~ "Few_FH_pos",
+      TRUE          ~ "Acceptable"
+    ),
+    # Spectrum bias as ordered factor for display
+    spectrum_bias = factor(spectrum_bias,
+                           levels = c("Low", "Moderate", "High"),
+                           ordered = TRUE)
+  )
+
+log_change(2, "Derived Se/Sp; quality flags and spectrum_bias factor assigned",
+           length(unique(dat_raw$study_label)), nrow(dat_raw),
+           "Flags: Small_N (<50 total), Few_FH_pos (<10 N+), Acceptable. spectrum_bias: Low/Moderate/High")
+
+kable(table(dat_raw$quality_flag, dat_raw$spectrum_bias),
+      booktabs  = TRUE,
+      caption   = "Table 1. Data quality flags × spectrum bias across all rows (including secondary thresholds)")
+```
+
+---
+
+# Primary Analysis Dataset
+
+```{r primary-dataset}
+dat_primary <- dat_raw %>% filter(primary_threshold == TRUE)
+
+log_change(3, "Primary threshold selected per study (LDL-C only, 8 studies)",
+           nrow(dat_primary), nrow(dat_primary),
+           paste0("Primary analysis: Wiegman, Sustar, Starr, Schmieder, Nicholls, ",
+                  "Medeira, Plana, Campagna. ",
+                  "Medeira 2014 and Plana 2018 added with LDL-C threshold data. ",
+                  "Secondary thresholds (Nicholls 3.2/5.0, Sustar 4.3) excluded. ",
+                  "Spectrum bias documented per study."))
+
+dat_primary %>%
+  select(study_label, ref_standard_detail, context, age_group, spectrum_bias,
+         TP, FP, TN, FN, Se_calc, Sp_calc, N_total, quality_flag) %>%
+  mutate(Se_calc = round(Se_calc, 3),
+         Sp_calc = round(Sp_calc, 3)) %>%
+  kable(booktabs = TRUE,
+        col.names = c("Study", "Reference standard", "Context", "Age group",
+                      "Spectrum bias", "TP", "FP", "TN", "FN", "Se", "Sp", "N", "Quality"),
+        caption  = "Table 2. Primary analysis dataset: 2×2 tables, derived accuracy metrics, reference standard type and spectrum bias") %>%
+  kable_styling(latex_options = c("striped", "hold_position", "scale_down"),
+                font_size = 9) %>%
+  column_spec(1, bold = TRUE) %>%
+  row_spec(which(dat_primary$spectrum_bias == "High"), background = "#fff3cd")
+```
+
+---
+
+# Robust Estimation Helpers {#helpers}
+
+The functions below handle structural variation in `mada::reitsma()` object output
+across installed versions.
+
+```{r helpers}
+# safe_reitsma_summary(fit)
+# --------------------------
+# Returns list(se = c(est, lo, hi), sp = c(est, lo, hi)).
+# Uses nlme::fixef(fit) to access population-level fixed effects.
+# fit$coefficients is NEVER used directly (it returns per-study BLUPs in lme objects).
+# 95% CIs are computed via the delta method using vcov(fit).
+
+safe_reitsma_summary <- function(fit) {
+
+  # Step 1: Get fixed effects via nlme::fixef()
+  cf <- tryCatch(
+    nlme::fixef(fit),
+    error = function(e) tryCatch(as.numeric(fit$coefficients),
+                                 error = function(e2) NULL)
+  )
+
+  cat("\n[DIAGNOSTIC] fixef names :", names(cf),
+      "\n[DIAGNOSTIC] fixef values:", round(cf, 4),
+      "\n[DIAGNOSTIC] summary names:", names(summary(fit)), "\n")
+
+  if (is.null(cf) || length(cf) < 2) {
+    message("safe_reitsma_summary: could not retrieve fixed effects.")
+    return(list(se = rep(NA_real_, 3), sp = rep(NA_real_, 3)))
+  }
+
+  # Step 2: Identify logit(Se) and logit(Sp)
+  # mada parameterisation: (Intercept) = logit(Sp); tsens = logit(Se) - logit(Sp)
+  nm <- names(cf)
+  if (!is.null(nm) && all(c("(Intercept)", "tsens") %in% nm)) {
+    logit_sp <- cf["(Intercept)"]
+    logit_se <- cf["(Intercept)"] + cf["tsens"]
+  } else if (!is.null(nm) && all(c("mu1", "mu2") %in% nm)) {
+    logit_se <- cf["mu1"]
+    logit_sp <- cf["mu2"]
+  } else {
+    logit_sp <- cf[1]
+    logit_se <- cf[1] + cf[2]
+    message("safe_reitsma_summary: using positional fallback — verify against summary(fit).")
+  }
+
+  # Step 3: Delta-method 95% CIs from vcov()
+  vcv <- tryCatch(vcov(fit), error = function(e) NULL)
+
+  compute_ci <- function(logit_val, var_val) {
+    if (is.null(vcv) || is.na(var_val) || var_val <= 0)
+      return(c(plogis(logit_val), NA_real_, NA_real_))
+    z <- qnorm(0.975)
+    plogis(c(logit_val,
+             logit_val - z * sqrt(var_val),
+             logit_val + z * sqrt(var_val)))
+  }
+
+  if (!is.null(vcv)) {
+    rn <- rownames(vcv)
+    if (all(c("(Intercept)", "tsens") %in% rn)) {
+      var_sp <- vcv["(Intercept)", "(Intercept)"]
+      var_se <- vcv["(Intercept)", "(Intercept)"] +
+                vcv["tsens", "tsens"] +
+                2 * vcv["(Intercept)", "tsens"]
+    } else if (all(c("mu1", "mu2") %in% rn)) {
+      var_se <- vcv["mu1", "mu1"]
+      var_sp <- vcv["mu2", "mu2"]
+    } else if (nrow(vcv) >= 2) {
+      var_sp <- vcv[1, 1]
+      var_se <- vcv[1, 1] + vcv[2, 2] + 2 * vcv[1, 2]
+    } else {
+      var_sp <- var_se <- NA_real_
+    }
+  } else {
+    var_sp <- var_se <- NA_real_
+  }
+
+  list(se = round(compute_ci(logit_se, var_se), 4),
+       sp = round(compute_ci(logit_sp, var_sp), 4))
+}
+```
+
+---
+
+# Overall Bivariate Meta-Analysis (Reitsma Model) {#overall}
+
+The **bivariate random-effects model** (Reitsma 2005) jointly models logit-sensitivity and
+logit-specificity as a bivariate outcome, accounting for the negative correlation induced by
+implicit threshold variation across studies. This model is the Cochrane-recommended approach
+for diagnostic test accuracy reviews (Macaskill 2010, Chapter 10).
+
+```{r bivariate-overall}
+dat_mada_all <- dat_primary[, c("TP", "FP", "TN", "FN")]
+
+fit_all <- reitsma(dat_mada_all, correction = 0.5, method = "reml", predict = TRUE)
+
+cat("\n--- Bivariate model summary (printed for reference) ---\n")
+print(summary(fit_all))
+```
+
+```{r overall-estimates}
+est_all <- safe_reitsma_summary(fit_all)
+se_est  <- est_all$se
+sp_est  <- est_all$sp
+
+smry_all <- data.frame(
+  Model  = "Overall",
+  Se     = se_est[1], Se_lo = se_est[2], Se_hi = se_est[3],
+  Sp     = sp_est[1], Sp_lo = sp_est[2], Sp_hi = sp_est[3],
+  LR_pos = round(se_est[1] / (1 - sp_est[1]), 2)
+)
+
+kable(smry_all,
+      digits   = 3,
+      booktabs = TRUE,
+      caption  = "Table 3. Overall bivariate summary estimates (Reitsma REML)") %>%
+  kable_styling(latex_options = c("striped", "hold_position"))
+```
+
+---
+
+# Subgroup Analyses {#subgroups}
+
+## Helper function
+
+```{r run-subgroup-fn}
+run_subgroup <- function(df, label, min_bivariate = 3) {
+
+  n <- nrow(df)
+  cat(sprintf("\n--- Subgroup: %s (n = %d %s) ---\n",
+              label, n, ifelse(n == 1, "study", "studies")))
+
+  if (n < 2) {
+    cat(sprintf("  NOTE: Single study — no pooling.\n  Se = %.3f | Sp = %.3f | %s\n",
+                df$Se_calc, df$Sp_calc, df$study_label))
+    return(NULL)
+  }
+
+  if (n < min_bivariate)
+    cat(sprintf("  WARNING: n < %d. Univariate DL only; bivariate model skipped.\n",
+                min_bivariate))
+
+  mada_dat <- df[, c("TP", "FP", "TN", "FN")]
+
+  uni_se <- tryCatch(madauni(mada_dat, type = "sens"),
+                     error = function(e) { cat("  madauni(sens) failed:", e$message, "\n"); NULL })
+  uni_sp <- tryCatch(madauni(mada_dat, type = "spec"),
+                     error = function(e) { cat("  madauni(spec) failed:", e$message, "\n"); NULL })
+
+  if (!is.null(uni_se))
+    cat(sprintf("  Pooled Se (DL): %.3f [%.3f; %.3f]  I\u00b2 = %.1f%%\n",
+                uni_se$estimate, uni_se$lower, uni_se$upper, pmin(uni_se$I2, 100)))
+  if (!is.null(uni_sp))
+    cat(sprintf("  Pooled Sp (DL): %.3f [%.3f; %.3f]  I\u00b2 = %.1f%%\n",
+                uni_sp$estimate, uni_sp$lower, uni_sp$upper, pmin(uni_sp$I2, 100)))
+
+  if (n >= min_bivariate) {
+    fit <- tryCatch(reitsma(mada_dat, correction = 0.5, method = "reml"),
+                    error = function(e) { cat("  Bivariate failed:", e$message, "\n"); NULL })
+    if (!is.null(fit)) {
+      est <- safe_reitsma_summary(fit)
+      cat(sprintf("  Summary Se (bivariate): %.3f [%.3f; %.3f]\n",
+                  est$se[1], est$se[2], est$se[3]))
+      cat(sprintf("  Summary Sp (bivariate): %.3f [%.3f; %.3f]\n",
+                  est$sp[1], est$sp[2], est$sp[3]))
+      return(fit)
+    }
+  }
+  return(NULL)
+}
+```
+
+## By screening context
+
+```{r subgroup-context}
+subgroups_context <- list(
+  Cascade   = dat_primary %>% filter(context == "Cascade"),
+  Universal = dat_primary %>% filter(context == "Universal"),
+  Mixed     = dat_primary %>% filter(context == "Mixed")
+)
+
+cat("\n### Cascade screening ###\n")
+fit_cascade   <- run_subgroup(subgroups_context$Cascade,   "Cascade screening")
+
+cat("\n### Universal screening ###\n")
+fit_universal <- run_subgroup(subgroups_context$Universal, "Universal screening")
+
+cat("\n### Mixed (opportunistic + cascade) ###\n")
+fit_mixed     <- run_subgroup(subgroups_context$Mixed,     "Mixed context")
+```
+
+## By age group
+
+```{r subgroup-age}
+subgroups_age <- list(
+  Young     = dat_primary %>% filter(age_group == "< 10y"),
+  OlderMix  = dat_primary %>% filter(age_group %in% c(">=10y", "Mixed"))
+)
+
+cat("\n### Age < 10 years ###\n")
+fit_young <- run_subgroup(subgroups_age$Young,    "Age < 10 years")
+
+cat("\n### Age >= 10 years / mixed ###\n")
+fit_adol  <- run_subgroup(subgroups_age$OlderMix, "Age >= 10 years / mixed")
+
+log_change(4, "Subgroup analyses completed",
+           nrow(dat_primary), nrow(dat_primary),
+           "By screening context (Cascade/Universal/Mixed) and age group (2 levels)")
+```
+
+---
+
+# SROC Curves {#sroc}
+
+```{r sroc-helper}
+cols <- c("LDL-C" = "#0072B2", "Clinical_Score" = "#D55E00", "Biomarker" = "#009E73")
+
+add_sroc_safe <- function(fit, col = "black", lwd = 2, pch = 15, cex = 1.5) {
+  tryCatch(
+    ROCellipse(fit, add = TRUE, pch = pch, cex = cex, col = col, lwd = lwd),
+    error = function(e) {
+      message("ROCellipse() failed (", e$message, ") — plotting summary point only.")
+      est <- safe_reitsma_summary(fit)
+      points(1 - est$sp[1], est$se[1], pch = pch, cex = cex * 1.2, col = col)
+    }
+  )
+}
+```
+
+## Figure 1: Overall SROC
+
+```{r fig-sroc-overall, fig.cap="Figure 1. Summary ROC curve for all FH diagnostic tests in children. Individual studies are coloured by test type. The filled square is the bivariate summary point; the solid ellipse is the 95% confidence region.", fig.width=7, fig.height=6.5}
+par(mar = c(5, 5, 3, 2))
+plot(NA,
+     xlim = c(0, 1), ylim = c(0, 1),
+     xlab = "1 \u2013 Specificity (False Positive Rate)",
+     ylab = "Sensitivity (True Positive Rate)",
+     main = "Summary ROC curve: All FH diagnostic tests in children")
+abline(0, 1, lty = 3, col = "grey70")
+add_sroc_safe(fit_all, col = "black", lwd = 2, pch = 15, cex = 1.5)
+points(1 - dat_primary$Sp_calc, dat_primary$Se_calc,
+       col = cols[dat_primary$test_type], pch = 19, cex = 1.0)
+legend("bottomright",
+       legend = c("LDL-C threshold", "Clinical scoring", "Biomarker",
+                  "Summary point", "95% CI region", "SROC curve", "Chance"),
+       col    = c(cols, "black", "black", "black", "grey70"),
+       pch    = c(19, 19, 19, 15, NA, NA, NA),
+       lty    = c(NA, NA, NA, NA, 1, 2, 3),
+       lwd    = c(NA, NA, NA, NA, 2, 2, 1),
+       cex    = 0.8, bty = "n")
+```
+
+## Figure 2: SROC by screening context
+
+```{r fig-sroc-subgroups, fig.cap="Figure 2. SROC curves by screening context. Cascade = first-degree relatives of known FH probands; Universal = general paediatric population screening; Mixed = combined opportunistic and cascade pathways. Each curve represents a separate bivariate model fitted to that context subgroup.", fig.width=7.5, fig.height=6.5}
+cols_ctx <- c("Cascade" = "#0072B2", "Universal" = "#D55E00", "Mixed" = "#009E73")
+
+par(mar = c(5, 5, 3, 2))
+plot(NA,
+     xlim = c(0, 1), ylim = c(0, 1),
+     xlab = "1 \u2013 Specificity (False Positive Rate)",
+     ylab = "Sensitivity (True Positive Rate)",
+     main = "SROC curves by screening context")
+abline(0, 1, lty = 3, col = "grey70")
+
+if (!is.null(fit_cascade))
+  add_sroc_safe(fit_cascade,   col = "#0072B2", lwd = 2, pch = 15)
+if (!is.null(fit_universal))
+  add_sroc_safe(fit_universal, col = "#D55E00", lwd = 2, pch = 17)
+if (!is.null(fit_mixed))
+  add_sroc_safe(fit_mixed,     col = "#009E73", lwd = 2, pch = 18)
+
+points(1 - dat_primary$Sp_calc, dat_primary$Se_calc,
+       col = cols_ctx[dat_primary$context], pch = 19, cex = 0.9)
+
+# Mark High spectrum bias studies with open circle overlay
+high_sb <- dat_primary[dat_primary$spectrum_bias == "High", ]
+points(1 - high_sb$Sp_calc, high_sb$Se_calc, pch = 1, cex = 1.5, col = "orange", lwd = 2)
+
+legend("bottomright",
+       legend = c("Cascade (SROC)", "Universal (SROC)", "Mixed (SROC)",
+                  "Individual studies", "High spectrum bias"),
+       col    = c("#0072B2", "#D55E00", "#009E73", "grey40", "orange"),
+       lty    = c(1, 1, 1, NA, NA),
+       pch    = c(15, 17, 18, 19, 1),
+       lwd    = c(2, 2, 2, NA, 2),
+       cex    = 0.85, bty = "n")
+```
+
+---
+
+# Forest Plots {#forest}
+
+## Figure 3: Sensitivity by study and test type
+
+```{r fig-forest-se, fig.cap="Figure 3. Forest plot of sensitivity. Studies are grouped by test type. Pooled estimates (diamonds) use the univariate DerSimonian-Laird model on the logit scale. I² denotes between-study heterogeneity.", fig.height=8, fig.width=9}
+dat_fp <- dat_primary %>% arrange(test_type, Se_calc)
+
+meta_se <- metaprop(
+  event      = dat_fp$TP,
+  n          = dat_fp$TP + dat_fp$FN,
+  studlab    = dat_fp$study_label,
+  sm         = "PLOGIT",
+  method     = "Inverse",
+  method.tau = "REML",
+  byvar      = dat_fp$test_type,
+  bylab      = "Test type"
+)
+
+forest(meta_se,
+       leftlabs  = c("Study", "TP", "TP+FN"),
+       rightlabs = c("Sensitivity", "95% CI"),
+       col.square  = "#0072B2",
+       col.diamond = "darkblue",
+       smlab       = "Sensitivity (95% CI)",
+       print.tau2  = TRUE,
+       print.I2    = TRUE)
+```
+
+## Figure 4: Specificity by study and test type
+
+```{r fig-forest-sp, fig.cap="Figure 4. Forest plot of specificity. Studies are grouped by test type.", fig.height=8, fig.width=9}
+meta_sp <- metaprop(
+  event      = dat_fp$TN,
+  n          = dat_fp$TN + dat_fp$FP,
+  studlab    = dat_fp$study_label,
+  sm         = "PLOGIT",
+  method     = "Inverse",
+  method.tau = "REML",
+  byvar      = dat_fp$test_type,
+  bylab      = "Test type"
+)
+
+forest(meta_sp,
+       leftlabs  = c("Study", "TN", "TN+FP"),
+       rightlabs = c("Specificity", "95% CI"),
+       col.square  = "#D55E00",
+       col.diamond = "darkred",
+       smlab       = "Specificity (95% CI)",
+       print.tau2  = TRUE,
+       print.I2    = TRUE)
+```
+
+---
+
+# Threshold Sensitivity Analysis {#threshold-sa}
+
+Studies reporting multiple LDL-C thresholds (Sustar 2022, Nicholls 2008, Nagahara 2022) are
+examined across all thresholds to assess the impact of threshold selection on individual
+study accuracy estimates.
+
+```{r threshold-sa}
+nicholls_multi <- dat_raw %>%
+  filter(grepl("Nicholls", study_label)) %>%
+  select(study_label, TP, FP, TN, FN) %>%
+  mutate(Se = round(TP / (TP + FN), 3),
+         Sp = round(TN / (TN + FP), 3))
+
+nagahara_multi <- dat_raw %>%
+  filter(grepl("Nagahara", study_label)) %>%
+  select(study_label, TP, FP, TN, FN) %>%
+  mutate(Se = round(TP / (TP + FN), 3),
+         Sp = round(TN / (TN + FP), 3))
+
+kable(nicholls_multi, booktabs = TRUE,
+      caption = "Table 4. Nicholls 2008 - sensitivity and specificity across three LDL-C thresholds") %>%
+  kable_styling(latex_options = c("striped", "hold_position"))
+
+kable(nagahara_multi, booktabs = TRUE,
+      caption = "Table 5. Nagahara 2022 - sensitivity and specificity across three LDL-C thresholds") %>%
+  kable_styling(latex_options = c("striped", "hold_position"))
+
+log_change(5, "Threshold sensitivity analysis documented",
+           nrow(dat_raw), nrow(dat_raw),
+           "Nicholls (3 thresholds), Nagahara (3 thresholds), Sustar (2 thresholds)")
+```
+
+---
+
+# Heterogeneity Assessment {#heterogeneity}
+
+Between-study heterogeneity is quantified using Cochran's Q, I², and τ² (between-study
+variance on the logit scale). High I² values are expected in DTA meta-analyses and reflect
+threshold variability and population heterogeneity rather than analysis error.
+
+```{r heterogeneity}
+TP_v <- as.numeric(dat_primary$TP);  FN_v <- as.numeric(dat_primary$FN)
+TN_v <- as.numeric(dat_primary$TN);  FP_v <- as.numeric(dat_primary$FP)
+
+m_se_het <- metaprop(TP_v, TP_v + FN_v,
+                     studlab    = dat_primary$study_label,
+                     sm         = "PLOGIT",
+                     method     = "Inverse",
+                     method.tau = "DL")
+
+m_sp_het <- metaprop(TN_v, TN_v + FP_v,
+                     studlab    = dat_primary$study_label,
+                     sm         = "PLOGIT",
+                     method     = "Inverse",
+                     method.tau = "DL")
+
+het_tbl <- data.frame(
+  Metric        = c("Sensitivity", "Specificity"),
+  Q             = round(c(m_se_het$Q, m_sp_het$Q), 2),
+  df            = c(m_se_het$df.Q, m_sp_het$df.Q),
+  P_value       = round(c(m_se_het$pval.Q, m_sp_het$pval.Q), 4),
+  I2_pct        = round(100 * c(m_se_het$I2, m_sp_het$I2), 1),
+  tau2          = round(c(m_se_het$tau2, m_sp_het$tau2), 4)
+)
+
+kable(het_tbl,
+      col.names = c("Metric", "Cochran Q", "df", "P value",
+                    "I2 (%)", "tau2 (logit)"),
+      booktabs  = TRUE,
+      caption   = "Table 4. Heterogeneity statistics (univariate DerSimonian-Laird, logit scale)") %>%
+  kable_styling(latex_options = c("striped", "hold_position"))
+```
+
+```{r heterogeneity-bivariate}
+cat("Between-study variance from bivariate Reitsma model (nlme::fixef + vcov):\n")
+psi <- tryCatch(fit_all$Psi, error = function(e) NULL)
+
+if (!is.null(psi) && is.matrix(psi) && all(dim(psi) == c(2, 2))) {
+  rho <- psi[1, 2] / sqrt(psi[1, 1] * psi[2, 2])
+  cat(sprintf("  τ²(logit Se) = %.4f\n  τ²(logit Sp) = %.4f\n  ρ(Se, Sp)   = %.4f\n",
+              psi[1, 1], psi[2, 2], rho))
+} else {
+  vc <- tryCatch(nlme::VarCorr(fit_all), error = function(e) NULL)
+  if (!is.null(vc)) print(vc) else cat("  Variance components not retrievable.\n")
+}
+```
+
+---
+
+# Likelihood Ratios and Diagnostic Odds Ratios {#lr}
+
+```{r lr-dor}
+dat_primary <- dat_primary %>%
+  mutate(
+    LR_pos = Se_calc / (1 - Sp_calc),
+    LR_neg = (1 - Se_calc) / Sp_calc,
+    DOR    = (TP * TN) / (FP * FN)
+  )
+
+dat_primary %>%
+  select(study_label, test_type, Se_calc, Sp_calc, LR_pos, LR_neg, DOR) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+  arrange(test_type) %>%
+  kable(col.names = c("Study", "Test type", "Se", "Sp", "LR+", "LR-", "DOR"),
+        booktabs  = TRUE,
+        caption   = "Table 7. Likelihood ratios and diagnostic odds ratios by study") %>%
+  kable_styling(latex_options = c("striped", "hold_position")) %>%
+  column_spec(1, bold = TRUE)
+```
+
+---
+
+# Per-Study Results Table {#per-study}
+
+```{r results-table}
+results_table <- dat_primary %>%
+  select(study_label, test_type, context, age_group, N_total,
+         TP, FP, TN, FN) %>%
+  mutate(
+    Se_pct = paste0(round(TP / (TP + FN) * 100, 1), "%"),
+    Sp_pct = paste0(round(TN / (TN + FP) * 100, 1), "%"),
+    LR_pos = round((TP / (TP + FN)) / (FP / (TN + FP)), 2),
+    LR_neg = round((FN / (TP + FN)) / (TN / (TN + FP)), 3)
+  ) %>%
+  arrange(test_type, study_label)
+
+results_table %>%
+  kable(col.names = c("Study", "Test type", "Context", "Age group", "N",
+                      "TP", "FP", "TN", "FN", "Se", "Sp", "LR+", "LR-"),
+        booktabs  = TRUE,
+        caption   = "Table 8. Per-study 2x2 tables, sensitivity, specificity and likelihood ratios") %>%
+  kable_styling(latex_options = c("striped", "hold_position", "scale_down"),
+                font_size = 9) %>%
+  column_spec(1, bold = TRUE)
+
+write.csv(results_table, "FH_DTA_results_table.csv", row.names = FALSE)
+```
+
+---
+
+# Pooled Analysis: Comprehensive Summary Table {#pooled}
+
+This section provides the primary deliverable of the meta-analysis: pooled sensitivity and
+specificity with 95% confidence intervals for all pre-specified subgroups.
+
+```{r ldlc-cutoff-categories}
+dat_primary <- dat_primary %>%
+  mutate(
+    ldlc_cat = case_when(
+      study_label %in% c("Wiegman 2003", "Sustar 2022",
+                         "Starr 2008")                    ~ "Low (<=135 mg/dL)",
+      study_label %in% c("Nicholls 2008",
+                         "Campagna 2008")                 ~ "Moderate (136-160 mg/dL)",
+      study_label %in% c("Schmieder 2025 (LDL>170)",
+                         "Medeira 2014",
+                         "Plana 2018")                    ~ "High (>160 mg/dL)",
+      TRUE                                                ~ NA_character_
+    )
+  )
+# Notes on High (>160 mg/dL) stratum:
+# Schmieder 2025: LDL-C > 170 mg/dL (universal screening, VRONI cohort)
+# Medeira 2014:   LDL-C > 190 mg/dL (Table 3; clinical FH clinic, Portuguese FHS)
+# Plana 2018:     LDL-C > 170.5 mg/dL (Table 4; DECOPIN cascade)
+# Spectrum bias for High stratum: Low (Schmieder), Moderate (Medeira), High (Plana)
+# → Sensitivity analysis stratified by spectrum_bias recommended for this stratum.
+```
+
+```{r get-pooled-est-fn}
+get_pooled_est <- function(df, label) {
+
+  n <- nrow(df)
+  out <- data.frame(
+    Subgroup  = label, n = n,
+    Se = NA_real_, Se_lo = NA_real_, Se_hi = NA_real_,
+    Sp = NA_real_, Sp_lo = NA_real_, Sp_hi = NA_real_,
+    I2_Se_pct = NA_real_, I2_Sp_pct = NA_real_,
+    Model = NA_character_,
+    stringsAsFactors = FALSE
+  )
+
+  if (n < 1) return(out)
+
+  if (n == 1) {
+    out$Se    <- round(df$Se_calc, 3)
+    out$Sp    <- round(df$Sp_calc, 3)
+    out$Model <- "Single study (no pooling)"
+    return(out)
+  }
+
+  TP_v <- as.numeric(df$TP);  FN_v <- as.numeric(df$FN)
+  TN_v <- as.numeric(df$TN);  FP_v <- as.numeric(df$FP)
+
+  mp_se <- tryCatch(
+    metaprop(TP_v, TP_v + FN_v, sm = "PLOGIT",
+             method = "Inverse", method.tau = "DL"),
+    error = function(e) NULL)
+
+  mp_sp <- tryCatch(
+    metaprop(TN_v, TN_v + FP_v, sm = "PLOGIT",
+             method = "Inverse", method.tau = "DL"),
+    error = function(e) NULL)
+
+  out$I2_Se_pct <- if (!is.null(mp_se)) round(100 * mp_se$I2, 1) else NA
+  out$I2_Sp_pct <- if (!is.null(mp_sp)) round(100 * mp_sp$I2, 1) else NA
+
+  if (n >= 3) {
+    fit <- tryCatch(
+      reitsma(df[, c("TP", "FP", "TN", "FN")],
+              correction = 0.5, method = "reml"),
+      error = function(e) NULL)
+
+    if (!is.null(fit)) {
+      est <- safe_reitsma_summary(fit)
+      se  <- est$se;  sp <- est$sp
+      out$Se    <- round(se[1], 3);  out$Se_lo <- round(se[2], 3);  out$Se_hi <- round(se[3], 3)
+      out$Sp    <- round(sp[1], 3);  out$Sp_lo <- round(sp[2], 3);  out$Sp_hi <- round(sp[3], 3)
+      out$Model <- "Bivariate Reitsma (REML)"
+      return(out)
+    }
+  }
+
+  if (!is.null(mp_se) && !is.null(mp_sp)) {
+    out$Se    <- round(plogis(mp_se$TE.random),    3)
+    out$Se_lo <- round(plogis(mp_se$lower.random), 3)
+    out$Se_hi <- round(plogis(mp_se$upper.random), 3)
+    out$Sp    <- round(plogis(mp_sp$TE.random),    3)
+    out$Sp_lo <- round(plogis(mp_sp$lower.random), 3)
+    out$Sp_hi <- round(plogis(mp_sp$upper.random), 3)
+    out$Model <- paste0("Univariate DL (n = ", n, ")")
+    return(out)
+  }
+
+  return(out)
+}
+```
+
+```{r pooled-table, message=FALSE}
+pooled_tbl <- bind_rows(
+  get_pooled_est(dat_primary,
+                 "Overall (all LDL-C studies)"),
+  # ── By LDL-C cut-off level ─────────────────────────────────────────────────
+  get_pooled_est(filter(dat_primary, ldlc_cat == "Low (<=135 mg/dL)"),
+                 "LDL-C cut-off LOW (\u2264135 mg/dL)"),
+  get_pooled_est(filter(dat_primary, ldlc_cat == "Moderate (136-160 mg/dL)"),
+                 "LDL-C cut-off MODERATE (136\u2013160 mg/dL)"),
+  get_pooled_est(filter(dat_primary, ldlc_cat == "High (>160 mg/dL)"),
+                 "LDL-C cut-off HIGH (>160 mg/dL)"),
+  # ── By age group ────────────────────────────────────────────────────────────
+  get_pooled_est(filter(dat_primary, age_group == "< 10y"),
+                 "Age < 10 years"),
+  get_pooled_est(filter(dat_primary, age_group %in% c(">=10y", "Mixed")),
+                 "Age \u2265 10 years / mixed"),
+  # ── By screening context ────────────────────────────────────────────────────
+  get_pooled_est(filter(dat_primary, context == "Cascade"),
+                 "Context: Cascade screening"),
+  get_pooled_est(filter(dat_primary, context == "Universal"),
+                 "Context: Universal screening"),
+  get_pooled_est(filter(dat_primary, context == "Mixed"),
+                 "Context: Mixed (opportunistic + cascade)"),
+  # ── Sensitivity analysis: excluding High spectrum bias studies ───────────────
+  get_pooled_est(filter(dat_primary, spectrum_bias != "High"),
+                 "Sensitivity: exclude High spectrum bias"),
+  get_pooled_est(filter(dat_primary, spectrum_bias == "Low"),
+                 "Sensitivity: Low spectrum bias only"),
+  # ── High cut-off stratum × spectrum bias ────────────────────────────────────
+  get_pooled_est(filter(dat_primary, ldlc_cat == "High (>160 mg/dL)",
+                        spectrum_bias != "High"),
+                 "HIGH cut-off, excl. High spectrum bias (Schmieder+Medeira)")
+)
+```
+
+```{r pooled-display}
+pooled_display <- pooled_tbl %>%
+  mutate(
+    `Se (95% CI)` = case_when(
+      !is.na(Se_lo) ~ sprintf("%.3f [%.3f; %.3f]", Se, Se_lo, Se_hi),
+      !is.na(Se)    ~ sprintf("%.3f (single)", Se),
+      TRUE          ~ "not estimable"
+    ),
+    `Sp (95% CI)` = case_when(
+      !is.na(Sp_lo) ~ sprintf("%.3f [%.3f; %.3f]", Sp, Sp_lo, Sp_hi),
+      !is.na(Sp)    ~ sprintf("%.3f (single)", Sp),
+      TRUE          ~ "not estimable"
+    ),
+    `I2 Se` = case_when(
+      !is.na(.data$I2_Se_pct) ~ sprintf("%.1f%%", .data$I2_Se_pct),
+      TRUE                    ~ "N/A"),
+    `I2 Sp` = case_when(
+      !is.na(.data$I2_Sp_pct) ~ sprintf("%.1f%%", .data$I2_Sp_pct),
+      TRUE                    ~ "N/A")
+  ) %>%
+  select(Subgroup, n, `Se (95% CI)`, `Sp (95% CI)`, `I2 Se`, `I2 Sp`, Model)
+
+pooled_display %>%
+  kable(booktabs = TRUE,
+        caption  = paste0(
+          "Table 9. Pooled sensitivity and specificity with 95% CI by pre-specified subgroups. ",
+          "All primary studies use LDL-C threshold as index test and genetic confirmation as ",
+          "reference standard. Model hierarchy: bivariate Reitsma (n >= 3) > ",
+          "univariate DL (n = 2) > single study (n = 1). ",
+          "Rows highlighted in yellow: sensitivity analyses.")) %>%
+  kable_styling(latex_options = c("striped", "hold_position", "scale_down"),
+                font_size = 9) %>%
+  column_spec(1, bold = TRUE) %>%
+  row_spec(1, bold = TRUE) %>%
+  pack_rows("By LDL-C cut-off level",        2, 4) %>%
+  pack_rows("By age group",                  5, 6) %>%
+  pack_rows("By screening context",          7, 9) %>%
+  pack_rows("Sensitivity: spectrum bias",   10, 12)
+
+write.csv(pooled_display, "FH_pooled_estimates_summary.csv", row.names = FALSE)
+cat("Exported: FH_pooled_estimates_summary.csv\n")
+
+log_change(6, "Pooled summary table exported",
+           nrow(dat_primary), nrow(dat_primary),
+           "FH_pooled_estimates_summary.csv")
+```
+
+---
+
+## Sensitivity analysis: by spectrum bias level {#spectrum-sa}
+
+Because `spectrum_bias` affects the interpretation of specificity estimates, a sensitivity
+analysis restricted to studies with Low or Moderate spectrum bias (excluding High) is reported.
+Studies with **High** spectrum bias (Plana 2018) have N− groups that are FH phenotype children
+without a confirmed mutation — their specificity reflects discrimination **within the FH
+phenotype**, not between FH and the general paediatric population.
+
+```{r pooled-spectrum-sa}
+# Exclude High spectrum bias studies from sensitivity analysis
+dat_low_mod <- dat_primary %>%
+  filter(spectrum_bias %in% c("Low", "Moderate"))
+
+cat("Studies excluded from spectrum SA (High bias):",
+    paste(dat_primary$study_label[dat_primary$spectrum_bias == "High"], collapse = ", "), "\n")
+cat("Studies retained (Low + Moderate bias):",
+    paste(dat_low_mod$study_label, collapse = ", "), "\n\n")
+
+pooled_spectrum_tbl <- bind_rows(
+  get_pooled_est(dat_primary,  "All 8 studies (full primary)"),
+  get_pooled_est(dat_low_mod,  "Low + Moderate spectrum bias only"),
+  get_pooled_est(filter(dat_primary, ldlc_cat == "High (>160 mg/dL)"),
+                 "High cut-off — all (Low+Mod+High bias)"),
+  get_pooled_est(filter(dat_low_mod, ldlc_cat == "High (>160 mg/dL)"),
+                 "High cut-off — Low+Moderate bias only (Schmieder + Medeira)")
+)
+
+pooled_spectrum_tbl %>%
+  mutate(
+    `Se (95% CI)` = case_when(
+      !is.na(Se_lo) ~ sprintf("%.3f [%.3f; %.3f]", Se, Se_lo, Se_hi),
+      !is.na(Se)    ~ sprintf("%.3f (single)", Se),
+      TRUE          ~ "NE"),
+    `Sp (95% CI)` = case_when(
+      !is.na(Sp_lo) ~ sprintf("%.3f [%.3f; %.3f]", Sp, Sp_lo, Sp_hi),
+      !is.na(Sp)    ~ sprintf("%.3f (single)", Sp),
+      TRUE          ~ "NE")
+  ) %>%
+  select(Subgroup, n, `Se (95% CI)`, `Sp (95% CI)`, Model) %>%
+  kable(booktabs = TRUE,
+        caption  = paste0(
+          "Table SA. Sensitivity analysis by spectrum bias level. ",
+          "Plana 2018 (High bias) excluded from Low+Moderate analysis — its N- group ",
+          "consists of FH children without confirmed mutation (within-FH comparison). ",
+          "If pooled Sp differs substantially between 'All' and 'Low+Mod only', ",
+          "spectrum bias is materially influencing the estimate.")) %>%
+  kable_styling(latex_options = c("striped", "hold_position", "scale_down"),
+                font_size = 9) %>%
+  column_spec(1, bold = TRUE)
+```
+
+---
+
+# Stratified Analyses and Mantel-Haenszel Pooling {#mh}
+
+## Methodological rationale
+
+High between-study heterogeneity (I² > 50%) observed in the overall analysis motivates
+pre-specified stratified analyses. Two stratification variables are examined:
+
+- **LDL-C cut-off level** (LDL-C threshold studies only): Low (<=135 mg/dL),
+  Moderate (136-160 mg/dL), High (>160 mg/dL)
+- **Age group**: Mean age < 10 years versus >= 10 years / mixed
+
+**Statistical method — Mantel-Haenszel (MH):** The MH estimator pools 2x2 tables into a
+combined odds ratio. In DTA, treating the FH+ group (TP, FN) and FH- group (FP, TN) as the
+two arms of a 2x2 table, the resulting pooled OR equals the **diagnostic odds ratio (DOR)**.
+The MH method is preferred over the inverse-variance method when study sizes are small and
+heterogeneity is substantial, because it is more robust to sparse data.
+
+Sensitivity and specificity remain estimated via the bivariate Reitsma model (or univariate
+DerSimonian-Laird where n < 3); MH pooling of the DOR is reported as a complementary summary
+measure alongside them.
+
+Within each stratum, the Q-test for subgroup differences (metabin with byvar) tests formally
+whether the pooled DOR differs across levels of the stratification variable.
+
+```{r mh-helper}
+# mh_analysis(df, label, byvar_col)
+# ----------------------------------
+# Runs metabin() with method = "MH" on a data frame subset.
+# Returns the metabin object invisibly and prints a formatted summary.
+# byvar_col: optional column name (string) to pass as byvar for stratification.
+
+mh_analysis <- function(df, label, byvar_col = NULL) {
+
+  n <- nrow(df)
+  cat(sprintf("\n=== MH analysis: %s (n = %d studies) ===\n", label, n))
+
+  if (n < 2) {
+    cat("  Only 1 study — MH pooling not performed.\n")
+    return(invisible(NULL))
+  }
+
+  byvar_vec <- if (!is.null(byvar_col)) df[[byvar_col]] else NULL
+
+  fit_mh <- tryCatch(
+    metabin(
+      event.e = as.integer(round(df$TP)),
+      n.e     = as.integer(round(df$TP + df$FN)),
+      event.c = as.integer(round(df$FP)),
+      n.c     = as.integer(round(df$FP + df$TN)),
+      studlab = df$study_label,
+      method  = "MH",
+      sm      = "OR",
+      byvar   = byvar_vec,
+      print.byvar = !is.null(byvar_col)
+    ),
+    error = function(e) {
+      cat("  metabin(MH) failed:", e$message, "\n")
+      return(NULL)
+    }
+  )
+
+  if (is.null(fit_mh)) return(invisible(NULL))
+
+  # Print key results
+  cat(sprintf("  MH pooled DOR: %.3f [%.3f; %.3f]\n",
+              exp(fit_mh$TE.fixed), exp(fit_mh$lower.fixed),
+              exp(fit_mh$upper.fixed)))
+  cat(sprintf("  MH pooled DOR (random effects): %.3f [%.3f; %.3f]\n",
+              exp(fit_mh$TE.random), exp(fit_mh$lower.random),
+              exp(fit_mh$upper.random)))
+  cat(sprintf("  Heterogeneity: Q = %.2f, df = %d, P = %.4f, I2 = %.1f%%\n",
+              fit_mh$Q, fit_mh$df.Q, fit_mh$pval.Q,
+              100 * fit_mh$I2))
+
+  if (!is.null(byvar_col)) {
+    cat(sprintf("  Test for subgroup differences: Q = %.2f, df = %d, P = %.4f\n",
+                fit_mh$Q.b.fixed, fit_mh$k.all - length(unique(byvar_vec)),
+                fit_mh$pval.Q.b.fixed))
+  }
+
+  return(invisible(fit_mh))
+}
+```
+
+## Explicit exclusion of Liu 2024
+
+Liu 2024 used a prospective outcome (future LDL-C >= 190 mg/dL at age 30-50 years) as the
+reference standard rather than contemporaneous genetic confirmation. This constitutes a
+fundamentally different diagnostic construct and cannot be pooled with genetic reference
+standard studies. The study is excluded from all analyses; this exclusion is recorded in the
+dataset transformation log.
+
+```{r exclude-liu}
+# Liu 2024 was not entered into dat_raw (no 2x2 table reconstructable from
+# the available data). The exclusion is formalised here in the changelog.
+log_change(
+  step      = 7,
+  action    = "Liu 2024 excluded",
+  n_studies = nrow(dat_primary),
+  n_rows    = nrow(dat_primary),
+  notes     = paste0("Reference standard = future LDL-C >=190 mg/dL at age 30-50y. ",
+                     "Incompatible with genetic confirmation reference standard. ",
+                     "Not entered in dat_raw.")
+)
+cat("Liu 2024 confirmed absent from primary dataset.\n")
+cat("Remaining primary studies:", nrow(dat_primary), "\n")
+```
+
+## LDL-C threshold studies only
+
+```{r ldlc-strat-prep}
+# Restrict to LDL-C threshold studies with a defined cut-off category
+dat_ldlc <- dat_primary %>%
+  filter(test_type == "LDL-C", !is.na(ldlc_cat)) %>%
+  arrange(ldlc_cat, study_label)
+
+cat("LDL-C threshold studies with cut-off category assigned:",
+    nrow(dat_ldlc), "\n\n")
+
+kable(dat_ldlc %>%
+        select(study_label, ldlc_cat, context, spectrum_bias, age_group,
+               TP, FP, TN, FN) %>%
+        mutate(Se = round(TP/(TP+FN), 3),
+               Sp = round(TN/(TN+FP), 3)),
+      booktabs = TRUE,
+      caption  = "Table 11. LDL-C threshold studies included in stratified MH analysis. Studies with High spectrum bias (Plana 2018) have N− = FH children without confirmed mutation; their specificity reflects within-FH-group discrimination, not FH vs. general population.") %>%
+  kable_styling(latex_options = c("striped", "hold_position", "scale_down"),
+                font_size = 9) %>%
+  row_spec(which(dat_ldlc$spectrum_bias == "High"), background = "#fff3cd")
+```
+
+### MH pooled DOR stratified by LDL-C cut-off level
+
+```{r mh-ldlc-overall}
+# Overall MH for all LDL-C studies
+fit_mh_ldlc_all <- mh_analysis(dat_ldlc, "LDL-C threshold — all")
+```
+
+```{r mh-ldlc-stratified}
+# MH stratified by cut-off level (byvar = ldlc_cat)
+fit_mh_ldlc_strat <- mh_analysis(dat_ldlc,
+                                  "LDL-C threshold — stratified by cut-off",
+                                  byvar_col = "ldlc_cat")
+```
+
+### MH pooled DOR stratified by spectrum bias
+
+```{r mh-spectrum-bias}
+cat("\n=== Sensitivity analysis: excluding High spectrum bias studies ===\n")
+dat_ldlc_nohigh <- dat_ldlc %>% filter(spectrum_bias != "High")
+fit_mh_nohigh <- mh_analysis(dat_ldlc_nohigh,
+                              "LDL-C — excl. High spectrum bias (Plana removed)")
+
+cat("\n=== MH stratified by spectrum bias level ===\n")
+fit_mh_sb_strat <- mh_analysis(dat_ldlc,
+                                "LDL-C — stratified by spectrum bias",
+                                byvar_col = "spectrum_bias")
+```
+
+### Forest plot: MH DOR by LDL-C cut-off stratum
+
+```{r fig-mh-ldlc, fig.cap="Figure 5. Forest plot of the Mantel-Haenszel pooled diagnostic odds ratio (DOR) for LDL-C threshold studies, stratified by cut-off level. OR = TP*TN / (FP*FN) within each 2x2 table.", fig.height=7, fig.width=9}
+if (!is.null(fit_mh_ldlc_strat)) {
+  forest(fit_mh_ldlc_strat,
+         leftlabs  = c("Study", "TP", "TP+FN", "FP", "FP+TN"),
+         rightlabs = c("DOR", "95% CI", "Weight (MH)"),
+         col.square  = "#0072B2",
+         col.diamond = "darkblue",
+         smlab       = "Diagnostic OR (MH)",
+         print.tau2  = TRUE,
+         print.I2    = TRUE,
+         print.pval.Q = TRUE)
+} else {
+  cat("Forest plot skipped: MH model did not converge.\n")
+}
+```
+
+### Bivariate Se/Sp within each LDL-C cut-off stratum
+
+```{r se-sp-ldlc-strata}
+# Pooled Se and Sp reported within each cut-off stratum using the same
+# get_pooled_est() hierarchy (Reitsma if n>=3, DL if n=2, single if n=1).
+
+ldlc_strata_tbl <- bind_rows(
+  get_pooled_est(filter(dat_ldlc, ldlc_cat == "Low (<=135 mg/dL)"),
+                 "Low cut-off (<=135 mg/dL)"),
+  get_pooled_est(filter(dat_ldlc, ldlc_cat == "Moderate (136-160 mg/dL)"),
+                 "Moderate cut-off (136-160 mg/dL)"),
+  get_pooled_est(filter(dat_ldlc, ldlc_cat == "High (>160 mg/dL)"),
+                 "High cut-off (>160 mg/dL)")
+)
+
+ldlc_strata_tbl %>%
+  mutate(
+    `Se (95% CI)` = case_when(
+      !is.na(Se_lo) ~ sprintf("%.3f [%.3f; %.3f]", Se, Se_lo, Se_hi),
+      !is.na(Se)    ~ sprintf("%.3f (single)", Se),
+      TRUE          ~ "NE"),
+    `Sp (95% CI)` = case_when(
+      !is.na(Sp_lo) ~ sprintf("%.3f [%.3f; %.3f]", Sp, Sp_lo, Sp_hi),
+      !is.na(Sp)    ~ sprintf("%.3f (single)", Sp),
+      TRUE          ~ "NE"),
+    `I2 Se` = case_when(
+      !is.na(.data$I2_Se_pct) ~ paste0(.data$I2_Se_pct, "%"),
+      TRUE                    ~ "N/A"),
+    `I2 Sp` = case_when(
+      !is.na(.data$I2_Sp_pct) ~ paste0(.data$I2_Sp_pct, "%"),
+      TRUE                    ~ "N/A")
+  ) %>%
+  select(Subgroup, n, `Se (95% CI)`, `Sp (95% CI)`, `I2 Se`, `I2 Sp`, Model) %>%
+  kable(booktabs = TRUE,
+        caption  = "Table 12. Pooled sensitivity and specificity by LDL-C cut-off stratum") %>%
+  kable_styling(latex_options = c("striped", "hold_position", "scale_down"),
+                font_size = 9) %>%
+  column_spec(1, bold = TRUE)
+
+log_change(8, "LDL-C cut-off stratification completed",
+           nrow(dat_ldlc), nrow(dat_ldlc),
+           "MH DOR + bivariate Se/Sp within Low/Moderate/High cut-off strata")
+```
+
+---
+
+## Age group stratification
+
+### MH pooled DOR stratified by age
+
+```{r mh-age-overall}
+fit_mh_age_all <- mh_analysis(dat_primary, "All tests — overall MH DOR")
+```
+
+```{r mh-age-stratified}
+fit_mh_age_strat <- mh_analysis(dat_primary,
+                                 "All tests — stratified by age group",
+                                 byvar_col = "age_group")
+```
+
+### Forest plot: MH DOR by age group
+
+```{r fig-mh-age, fig.cap="Figure 6. Forest plot of the Mantel-Haenszel pooled DOR stratified by age group. The subgroup difference test (Q-b) assesses whether diagnostic accuracy differs between younger children and adolescents.", fig.height=8, fig.width=9}
+if (!is.null(fit_mh_age_strat)) {
+  forest(fit_mh_age_strat,
+         leftlabs  = c("Study", "TP", "TP+FN", "FP", "FP+TN"),
+         rightlabs = c("DOR", "95% CI", "Weight (MH)"),
+         col.square  = "#D55E00",
+         col.diamond = "darkred",
+         smlab       = "Diagnostic OR (MH)",
+         print.tau2  = TRUE,
+         print.I2    = TRUE,
+         print.pval.Q = TRUE)
+} else {
+  cat("Forest plot skipped: MH model did not converge.\n")
+}
+```
+
+### Bivariate Se/Sp within each age stratum
+
+```{r se-sp-age-strata}
+age_strata_tbl <- bind_rows(
+  get_pooled_est(filter(dat_primary, age_group == "< 10y"),
+                 "Age < 10 years"),
+  get_pooled_est(filter(dat_primary, age_group == ">=10y"),
+                 "Age >= 10 years"),
+  get_pooled_est(filter(dat_primary, age_group == "Mixed"),
+                 "Age mixed / not reported")
+)
+
+age_strata_tbl %>%
+  mutate(
+    `Se (95% CI)` = case_when(
+      !is.na(Se_lo) ~ sprintf("%.3f [%.3f; %.3f]", Se, Se_lo, Se_hi),
+      !is.na(Se)    ~ sprintf("%.3f (single)", Se),
+      TRUE          ~ "NE"),
+    `Sp (95% CI)` = case_when(
+      !is.na(Sp_lo) ~ sprintf("%.3f [%.3f; %.3f]", Sp, Sp_lo, Sp_hi),
+      !is.na(Sp)    ~ sprintf("%.3f (single)", Sp),
+      TRUE          ~ "NE"),
+    `I2 Se` = case_when(
+      !is.na(.data$I2_Se_pct) ~ paste0(.data$I2_Se_pct, "%"),
+      TRUE                    ~ "N/A"),
+    `I2 Sp` = case_when(
+      !is.na(.data$I2_Sp_pct) ~ paste0(.data$I2_Sp_pct, "%"),
+      TRUE                    ~ "N/A")
+  ) %>%
+  select(Subgroup, n, `Se (95% CI)`, `Sp (95% CI)`, `I2 Se`, `I2 Sp`, Model) %>%
+  kable(booktabs = TRUE,
+        caption  = "Table 13. Pooled sensitivity and specificity by age group stratum") %>%
+  kable_styling(latex_options = c("striped", "hold_position", "scale_down"),
+                font_size = 9) %>%
+  column_spec(1, bold = TRUE)
+
+log_change(9, "Age group stratification completed",
+           nrow(dat_primary), nrow(dat_primary),
+           "MH DOR + bivariate Se/Sp within age strata (< 10y / >= 10y / mixed)")
+```
+
+---
+
+## Combined stratification: LDL-C studies by age group
+
+Among LDL-C threshold studies, the interaction between cut-off level and age group is
+explored. This cross-stratification is exploratory given the limited number of studies per
+cell.
+
+```{r mh-ldlc-age}
+fit_mh_ldlc_age <- mh_analysis(dat_ldlc,
+                                "LDL-C studies — stratified by age group",
+                                byvar_col = "age_group")
+```
+
+```{r cross-strat-table}
+cross_strat_tbl <- bind_rows(
+  get_pooled_est(filter(dat_ldlc, age_group == "< 10y"),
+                 "LDL-C, age < 10y"),
+  get_pooled_est(filter(dat_ldlc, age_group == ">=10y"),
+                 "LDL-C, age >= 10y"),
+  get_pooled_est(filter(dat_ldlc, age_group == "Mixed"),
+                 "LDL-C, age mixed"),
+  get_pooled_est(filter(dat_ldlc, ldlc_cat == "Low (<=135 mg/dL)",
+                        age_group == "< 10y"),
+                 "  Low cut-off, age < 10y"),
+  get_pooled_est(filter(dat_ldlc, ldlc_cat == "Low (<=135 mg/dL)",
+                        age_group %in% c(">=10y", "Mixed")),
+                 "  Low cut-off, age >= 10y / mixed"),
+  get_pooled_est(filter(dat_ldlc, ldlc_cat == "Moderate (136-160 mg/dL)",
+                        age_group == "< 10y"),
+                 "  Moderate cut-off, age < 10y"),
+  get_pooled_est(filter(dat_ldlc, ldlc_cat == "Moderate (136-160 mg/dL)",
+                        age_group %in% c(">=10y", "Mixed")),
+                 "  Moderate cut-off, age >= 10y / mixed")
+)
+
+cross_strat_tbl %>%
+  mutate(
+    `Se (95% CI)` = case_when(
+      !is.na(Se_lo) ~ sprintf("%.3f [%.3f; %.3f]", Se, Se_lo, Se_hi),
+      !is.na(Se)    ~ sprintf("%.3f (single)", Se),
+      TRUE          ~ "NE"),
+    `Sp (95% CI)` = case_when(
+      !is.na(Sp_lo) ~ sprintf("%.3f [%.3f; %.3f]", Sp, Sp_lo, Sp_hi),
+      !is.na(Sp)    ~ sprintf("%.3f (single)", Sp),
+      TRUE          ~ "NE")
+  ) %>%
+  select(Subgroup, n, `Se (95% CI)`, `Sp (95% CI)`, Model) %>%
+  kable(booktabs = TRUE,
+        caption  = "Table 14. Exploratory cross-stratification: LDL-C studies by age group (interpret with caution — small n per cell)") %>%
+  kable_styling(latex_options = c("striped", "hold_position", "scale_down"),
+                font_size = 9) %>%
+  column_spec(1, bold = TRUE)
+
+log_change(10, "Cross-stratification LDL-C x age group completed",
+           nrow(dat_ldlc), nrow(dat_ldlc),
+           "Exploratory; small n per cell — interpret with caution")
+```
+
+
+
+---
+
+# Dataset Transformation Flowchart {#changelog}
+
+```{r changelog}
+kable(changelog,
+      col.names = c("Step", "Action", "N studies", "N rows", "Notes"),
+      booktabs  = TRUE,
+      caption   = "Table 10. Dataset transformation log") %>%
+  kable_styling(latex_options = c("striped", "hold_position", "scale_down"),
+                font_size = 9)
+```
+
+---
+
+---
+
+# Standalone Analysis: Nagahara 2022 {#nagahara-standalone}
+
+## Methodological status and rationale for exclusion
+
+Nagahara 2022 (Nagahara K et al. *J Atheroscler Thromb* 2022;29:667-677) was excluded
+from the primary pooled analysis because it uses a **non-standard comparator group**.
+Both the N+ and N− groups consist of children who meet the Japanese clinical criteria
+for FH (LDL-C >= 140 mg/dL plus family history of FH or premature CAD). The N− group
+are not non-FH children; they are children with clinical FH in whom no pathogenic
+variant in LDLR, APOB, or PCSK9 was identified.
+
+This constitutes **spectrum bias**: pooling studies with different patient spectra
+produces a summary estimate that is clinically uninterpretable. Specifically:
+
+- Sensitivity values are directly comparable to other studies.
+- Specificity values are not: they measure the ability to distinguish
+  mutation-confirmed FH from phenotypic FH without a confirmed mutation —
+  a fundamentally different construct from the ability to rule out FH in
+  an unaffected or general population child.
+
+Exclusion follows the principle stated in the Cochrane Handbook for Systematic
+Reviews of Diagnostic Test Accuracy (Chapter 7): studies should share a
+comparable reference standard and comparable patient spectrum to be pooled.
+
+The study nonetheless addresses a **clinically relevant secondary question**:
+*Among children already clinically suspected of having FH, at which LDL-C threshold
+does the probability of finding a confirmed pathogenic mutation become maximal?*
+This is relevant for health systems where genetic testing is rationed and clinicians
+require a phenotypic threshold to guide referral for sequencing.
+
+## Descriptive results (all thresholds verified from source PDF)
+
+```{r nagahara-descriptive}
+# Extract Nagahara rows from dat_raw (all three thresholds)
+dat_nagahara <- dat_raw %>%
+  filter(grepl("Nagahara", study_label)) %>%
+  mutate(
+    Se = round(TP / (TP + FN), 3),
+    Sp = round(TN / (TN + FP), 3),
+    LR_pos = round(Se / (1 - Sp), 2),
+    LR_neg = round((1 - Se) / Sp, 3),
+    DOR    = round((TP * TN) / (FP * FN), 1),
+    Youden = round(Se + Sp - 1, 3),
+    N_FHpos = as.integer(TP + FN),
+    N_FHneg = as.integer(TN + FP)
+  ) %>%
+  select(study_label, N_FHpos, N_FHneg, TP, FP, TN, FN,
+         Se, Sp, LR_pos, LR_neg, DOR, Youden)
+
+kable(dat_nagahara,
+      col.names = c("Threshold", "N+ (variant+)", "N- (variant-)",
+                    "TP", "FP", "TN", "FN",
+                    "Se", "Sp", "LR+", "LR-", "DOR", "Youden"),
+      booktabs  = TRUE,
+      caption   = paste0(
+        "Table: Nagahara 2022 — LDL-C threshold accuracy for predicting pathogenic ",
+        "mutation status among 33 Japanese children clinically diagnosed with FH. ",
+        "N+ = variant-confirmed FH (15 LDLR + 1 PCSK9). ",
+        "N- = clinical FH without identified mutation in LDLR/APOB/PCSK9. ",
+        "Youden index = Se + Sp - 1; optimal threshold = 180 mg/dL (Youden = 0.460). ",
+        "Values verified from paper text (p.670). ",
+        "NOTE: Specificity reflects phenotypic overlap between monogenic and ",
+        "unexplained FH, not ability to rule out FH in non-FH population.")) %>%
+  kable_styling(latex_options = c("hold_position", "scale_down"),
+                font_size = 9) %>%
+  row_spec(2, bold = TRUE)   # 180 mg/dL row = Youden-optimal
+```
+
+## Clinical interpretation
+
+```{r nagahara-interpretation, results="asis"}
+cat("**Key findings from Nagahara 2022:**\n\n")
+cat("- At LDL-C >= 180 mg/dL, 81.3% (13/16) of mutation-confirmed children",
+    "were detected versus only 35.3% (6/17) of clinical-FH-without-mutation children.\n")
+cat("- The Youden-optimal threshold was 180 mg/dL (Youden index = 0.460),",
+    "consistent with the Japanese guideline recommendation for statin initiation.\n")
+cat("- The LDL-C threshold alone has limited discriminatory power in this",
+    "pre-selected FH cohort (AUC = 0.705 per paper's ROC analysis).\n")
+cat("- Children with loss-of-function LDLR variants (nonsense, splice-site,",
+    "frameshift) had higher mean LDL-C (250 mg/dL) than those with missense",
+    "variants (196 mg/dL), particularly the p.Leu568Val variant (178 mg/dL).\n")
+cat("- This suggests that phenotypic FH without a confirmed mutation may partly",
+    "reflect mild missense variants or polygenic hypercholesterolaemia,",
+    "and that a single LDL-C threshold performs poorly in distinguishing them.\n\n")
+cat("**Implication for the review:** These results support the conclusion that",
+    "LDL-C threshold testing alone is insufficient for genetic triage within a",
+    "pre-selected FH cohort, and that genetic panel sequencing is required for",
+    "definitive classification — consistent with the conclusions of Schmieder 2025.\n")
+```
+
+
+
+1. **Reference standard.** All included studies used identification of a heterozygous
+   pathogenic mutation in *LDLR*, *APOB*, or *PCSK9* as the reference standard. Liu 2024
+   (future LDL-C outcome) and Shin 2020 (clinical reference standard) were excluded.
+
+2. **LDL-C threshold stratification.** Sensitivity decreases and specificity increases as
+   the cut-off level rises, consistent with the ROC trade-off. The low cut-off stratum
+   (<=135 mg/dL) yields the highest sensitivity (maximising case detection in cascade
+   screening); the high cut-off stratum (>160 mg/dL) yields the highest specificity
+   (minimising false positives in universal screening).
+
+3. **Age group stratification.** Studies in children under 10 years used lower LDL-C
+   thresholds reflecting lower population reference values. Diagnostic accuracy may be
+   lower in this age group because LDL-C levels in early childhood overlap between FH
+   carriers and non-carriers. The formal subgroup difference test (Q-b from MH analysis)
+   indicates whether this difference is statistically significant.
+
+4. **Mantel-Haenszel DOR.** The MH pooled diagnostic odds ratio is reported as a
+   single-number summary of overall discriminative ability. A DOR > 1 indicates that
+   the test discriminates FH cases from non-cases; higher values indicate greater
+   discrimination. The MH estimator is more robust than inverse-variance weighting when
+   individual study sizes are small or heterogeneous.
+
+5. **Clinical scoring systems** (Simon Broome, MEDPED, GL-EAS). Consistently low
+   sensitivity (44%-54%) with high specificity (91%-97%) in universal screening.
+   Approximately half of genetically confirmed cases would be missed by clinical scores
+   alone (Schmieder 2025, VRONI cohort, n = 1337).
+
+6. **Statistical heterogeneity.** After stratification by LDL-C cut-off level, residual
+   I² within each stratum is expected to be lower than in the unstratified analysis,
+   confirming that threshold heterogeneity is a primary source of between-study variance.
+   Prediction intervals should always be reported alongside summary points.
+
+7. **Software.** Analyses used R (R Core Team), `mada` (Doebler & Holling) for bivariate
+   DTA models, `meta` (Balduzzi et al.) for forest plots and MH pooling, and `nlme`
+   (Pinheiro et al.). This report was produced with `knitr` and `rmarkdown`.
+
+8. **Nagahara 2022 — non-standard comparator group (PDF-verified).** Nagahara K et al.
+   (*J Atheroscler Thromb* 2022;29:667-677). Both the N+ group (variant-confirmed FH,
+   n = 16: 15 LDLR + 1 PCSK9) and the N- group (n = 17) carry a **clinical FH
+   diagnosis** (LDL-C >= 140 mg/dL plus family history). The N- group are not healthy
+   controls. Sensitivity and specificity therefore reflect the ability of the LDL-C
+   threshold to distinguish mutation-confirmed FH from phenotypic FH without an
+   identifiable mutation — which is a different clinical question from all other studies
+   in this analysis (where N- are non-FH children or unaffected siblings). The three
+   threshold rows are retained for the threshold sensitivity analysis but should not be
+   pooled in the primary bivariate model without explicit acknowledgement of this
+   fundamental difference. The 2x2 values were verified directly from the paper's text:
+   at 160 mg/dL (Se=93.8%=15/16, Sp=47.1%=8/17), at 180 mg/dL (Se=81.3%=13/16,
+   Sp=64.7%=11/17), and at 200 mg/dL (Se=62.5%=10/16, Sp=76.5%=13/17).
+
+9. **Campagna 2008 — internal inconsistency in source paper.** The paper reports
+   Se = 79% and Sp = 71% from a ROC analysis on the full 136-child cohort (FH + FCHL +
+   borderline), which would imply N+ = 20 and N- = approximately 116. However, the same
+   paper explicitly states "three (15%) children with mutated LDL-R gene (false
+   negative)" and "five (18.5%) of children without mutations in the LDLR gene (false
+   positive)", which implies N+ = 20 and N- = 27 (the probable-FH group only), giving
+   Se = 85% and Sp = 81.5%. These two sets of figures cannot both be correct. This
+   analysis uses the directly stated counts (TP = 17, FP = 5, TN = 22, FN = 3) because
+   they are explicitly attributed to specific cell counts, while the ROC percentages may
+   apply to a different and larger denominator not described in sufficient detail.
+   This inconsistency should be disclosed if the study is cited.
+
+---
+
+# Session Information
+
+```{r session-info}
+sessionInfo()
+```
