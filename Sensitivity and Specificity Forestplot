@@ -1,0 +1,294 @@
+---
+title: "Forest plot avec seuils de LDL-C en niveaux français"
+subtitle: "Script R Markdown reproductible"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+  word_document:
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.width = 10, fig.height = 7, dpi = 300)
+```
+
+# Objectif
+
+Ce fichier contient le script complet pour produire un forest plot descriptif de la sensibilité et de la spécificité, en incluant les quatre seuils LDL-C rapportés par Sustar 2022.
+
+Dans cette version, tous les seuils affichés sur l’axe y sont harmonisés en mg/dL. Les seuils initialement rapportés en mmol/L sont convertis avec le facteur LDL-C/cholestérol suivant : 1 mmol/L = 38.67 mg/dL. Les études sont ordonnées du seuil le plus bas en haut vers le seuil le plus élevé en bas. Les catégories de seuil sont définies en français ainsi : Faible 135-139 mg/dL, Intermédiaire 140-159 mg/dL, Élevé 160-190 mg/dL. Les seuils strictement supérieurs à 190 mg/dL sont conservés dans le groupe Élevé 160-190 pour garder les trois niveaux demandés, avec le seuil original visible dans la table de vérification.
+
+Important : les quatre lignes de Sustar 2022 sont utilisées uniquement pour l'affichage descriptif du trade-off de seuil. Elles ne doivent pas être incluses comme quatre études indépendantes dans le modèle bivarié principal, car elles proviennent des mêmes participants.
+
+# Packages
+
+```{r packages}
+required_packages <- c("ggplot2", "knitr")
+
+install_if_missing <- function(pkgs) {
+  for (pkg in pkgs) {
+    if (!requireNamespace(pkg, quietly = TRUE)) {
+      install.packages(pkg, repos = "https://cloud.r-project.org")
+    }
+  }
+}
+
+install_if_missing(required_packages)
+library(ggplot2)
+library(knitr)
+```
+
+# Fonctions
+
+```{r functions}
+wilson_ci <- function(x, n, conf.level = 0.95) {
+  if (n == 0) return(c(NA_real_, NA_real_))
+  z <- qnorm(1 - (1 - conf.level) / 2)
+  p <- x / n
+  denom <- 1 + z^2 / n
+  center <- (p + z^2 / (2 * n)) / denom
+  half_width <- z * sqrt((p * (1 - p) / n) + (z^2 / (4 * n^2))) / denom
+  c(max(0, center - half_width), min(1, center + half_width))
+}
+
+exact_ci <- function(x, n, conf.level = 0.95) {
+  if (n == 0) return(c(NA_real_, NA_real_))
+  as.numeric(stats::binom.test(x, n, conf.level = conf.level)$conf.int)
+}
+
+add_accuracy <- function(df) {
+  df$N_pos <- df$TP + df$FN
+  df$N_neg <- df$TN + df$FP
+  df$N_total <- df$N_pos + df$N_neg
+  df$Se <- df$TP / df$N_pos
+  df$Sp <- df$TN / df$N_neg
+  df$FPR <- 1 - df$Sp
+  df$FNR <- 1 - df$Se
+  df
+}
+
+add_ci <- function(df) {
+  se_w <- t(mapply(wilson_ci, df$TP, df$N_pos))
+  sp_w <- t(mapply(wilson_ci, df$TN, df$N_neg))
+  se_e <- t(mapply(exact_ci, df$TP, df$N_pos))
+  sp_e <- t(mapply(exact_ci, df$TN, df$N_neg))
+
+  df$Se_wilson_lo <- se_w[, 1]
+  df$Se_wilson_hi <- se_w[, 2]
+  df$Sp_wilson_lo <- sp_w[, 1]
+  df$Sp_wilson_hi <- sp_w[, 2]
+
+  df$Se_exact_lo <- se_e[, 1]
+  df$Se_exact_hi <- se_e[, 2]
+  df$Sp_exact_lo <- sp_e[, 1]
+  df$Sp_exact_hi <- sp_e[, 2]
+  df
+}
+
+fmt3 <- function(x) sprintf("%.3f", x)
+fmt_ci <- function(lo, hi) paste0("(", fmt3(lo), " to ", fmt3(hi), ")")
+
+# Conversion for LDL-C/cholesterol units.
+mmol_to_mgdl <- function(x) x * 38.67
+
+fmt_threshold_mgdl <- function(x) paste0(round(x, 0), " mg/dL")
+
+categorize_threshold_mgdl <- function(x) {
+  ifelse(
+    x < 140,
+    "Faible 135-139",
+    ifelse(x < 160, "Intermédiaire 140-159", "Élevé 160-190")
+  )
+}
+
+# Note: this rule keeps the display to three levels, as requested.
+# The Medeira 2014 threshold is reported as >190 mg/dL; it is displayed in the
+# high group for the three-level forest plot, while the original threshold remains
+# visible in the verification table.
+```
+
+# Données : études principales sauf Sustar
+
+```{r data-main-no-sustar}
+dat_other <- data.frame(
+  study_label = c("Wiegman 2003", "Starr 2008", "Schmieder 2025", "Nicholls 2008", "Medeira 2014", "Plana 2018", "Campagna 2008"),
+  threshold_original = c(">=135 mg/dL", "<=135 mg/dL", ">170 mg/dL", "3.6 mmol/L", ">190 mg/dL", ">170.5 mg/dL", ">3.9 mmol/L"),
+  threshold_mgdl = c(135, 135, 170, mmol_to_mgdl(3.6), 190, 170.5, mmol_to_mgdl(3.9)),
+  context = c("Cascade", "Cascade", "Universal", "Cascade", "Mixed", "Mixed", "Cascade"),
+  TP = c(710, 155, 109, 66, 36, 47, 17),
+  FP = c(1, 16, 75, 1, 31, 5, 5),
+  TN = c(285, 227, 1051, 45, 74, 20, 22),
+  FN = c(32, 28, 102, 3, 14, 19, 3),
+  stringsAsFactors = FALSE
+)
+
+dat_other$threshold_group <- categorize_threshold_mgdl(dat_other$threshold_mgdl)
+
+dat_other$threshold_label_mgdl <- fmt_threshold_mgdl(dat_other$threshold_mgdl)
+
+dat_other <- add_accuracy(dat_other)
+```
+
+# Données : Sustar 2022 avec quatre seuils
+
+Les quatre seuils de Sustar 2022 sont inclus comme lignes descriptives séparées. Les dénominateurs sont : 305 enfants avec variant génétique/VUS et 640 enfants sans variant génétique. Les lignes 3.8 et 4.0 mmol/L sont reconstruites par arrondi à partir des sensibilités/spécificités rapportées.
+
+```{r data-sustar-thresholds}
+sustar_n_pos <- 305
+sustar_n_neg <- 640
+
+dat_sustar_thresholds <- data.frame(
+  study_label = rep("Sustar 2022", 4),
+  threshold_original = c("3.5 mmol/L", "3.8 mmol/L", "4.0 mmol/L", "4.3 mmol/L"),
+  threshold_mmol = c(3.5, 3.8, 4.0, 4.3),
+  threshold_mgdl = mmol_to_mgdl(c(3.5, 3.8, 4.0, 4.3)),
+  Se_reported = c(0.905, 0.830, 0.780, 0.670),
+  Sp_reported = c(0.553, 0.725, 0.801, 0.900),
+  context = rep("Universal", 4),
+  stringsAsFactors = FALSE
+)
+
+dat_sustar_thresholds$TP <- round(dat_sustar_thresholds$Se_reported * sustar_n_pos)
+dat_sustar_thresholds$FN <- sustar_n_pos - dat_sustar_thresholds$TP
+dat_sustar_thresholds$TN <- round(dat_sustar_thresholds$Sp_reported * sustar_n_neg)
+dat_sustar_thresholds$FP <- sustar_n_neg - dat_sustar_thresholds$TN
+
+dat_sustar_thresholds$threshold_group <- categorize_threshold_mgdl(dat_sustar_thresholds$threshold_mgdl)
+
+dat_sustar_thresholds$threshold_label_mgdl <- fmt_threshold_mgdl(dat_sustar_thresholds$threshold_mgdl)
+
+dat_sustar_thresholds <- add_accuracy(dat_sustar_thresholds)
+```
+
+# Dataset d'affichage pour le forest plot
+
+```{r display-dataset}
+dat_display <- rbind(
+  dat_other[, c("study_label", "threshold_original", "threshold_mgdl", "threshold_label_mgdl", "threshold_group", "context", "TP", "FP", "TN", "FN", "N_pos", "N_neg", "N_total", "Se", "Sp", "FPR", "FNR")],
+  dat_sustar_thresholds[, c("study_label", "threshold_original", "threshold_mgdl", "threshold_label_mgdl", "threshold_group", "context", "TP", "FP", "TN", "FN", "N_pos", "N_neg", "N_total", "Se", "Sp", "FPR", "FNR")]
+)
+
+dat_display$threshold_group <- factor(dat_display$threshold_group, levels = c("Faible 135-139", "Intermédiaire 140-159", "Élevé 160-190"))
+dat_display$context <- factor(dat_display$context, levels = c("Cascade", "Universal", "Mixed"))
+
+dat_display <- add_ci(dat_display)
+
+dat_display$study_forest_label <- paste0(dat_display$study_label, " | ", dat_display$threshold_label_mgdl)
+
+# Common y-axis order for forest plots: lowest threshold at the top, highest threshold at the bottom.
+forest_label_order <- dat_display$study_forest_label[
+  order(dat_display$threshold_mgdl, dat_display$study_label)
+]
+
+# ggplot displays discrete y-axis levels from bottom to top, so we reverse the order.
+dat_display$study_label_se <- factor(dat_display$study_forest_label, levels = rev(forest_label_order))
+dat_display$study_label_sp <- factor(dat_display$study_forest_label, levels = rev(forest_label_order))
+
+threshold_cols <- c(
+  "Faible 135-139" = "#1b9e77",
+  "Intermédiaire 140-159" = "#7570b3",
+  "Élevé 160-190" = "#d95f02"
+)
+
+context_cols <- c(
+  "Cascade" = "#0072B2",
+  "Universal" = "#D55E00",
+  "Mixed" = "#009E73"
+)
+
+context_shapes <- c(
+  "Cascade" = 22,
+  "Universal" = 24,
+  "Mixed" = 21
+)
+```
+
+# Vérification des données utilisées dans le forest plot
+
+```{r data-check-table, results='asis'}
+check_tbl <- data.frame(
+  Study = dat_display$study_label,
+  Threshold_original = dat_display$threshold_original,
+  Threshold_mgdl = dat_display$threshold_label_mgdl,
+  Niveau = dat_display$threshold_group,
+  Contexte = dat_display$context,
+  TP = dat_display$TP,
+  FP = dat_display$FP,
+  TN = dat_display$TN,
+  FN = dat_display$FN,
+  Sensitivity = fmt3(dat_display$Se),
+  Specificity = fmt3(dat_display$Sp),
+  check.names = FALSE
+)
+knitr::kable(check_tbl, caption = "Dataset descriptif utilisé pour le forest plot, incluant les quatre seuils Sustar 2022.")
+```
+
+# Forest plot : sensibilité avec tous les seuils Sustar
+
+Les seuils affichés dans l’axe y sont tous en mg/dL et ordonnés du plus bas en haut au plus élevé en bas. Les valeurs provenant de mmol/L sont arrondies au mg/dL le plus proche.
+
+```{r forest-sensitivity-sustar, fig.height=7.4, fig.width=10}
+ggplot(dat_display, aes(y = study_label_se, x = Se)) +
+  geom_errorbarh(
+    aes(xmin = Se_wilson_lo, xmax = Se_wilson_hi, color = context),
+    height = 0.16,
+    linewidth = 0.75
+  ) +
+  geom_point(
+    aes(shape = context, fill = context),
+    size = 4.0,
+    color = "black",
+    stroke = 0.9
+  ) +
+  facet_grid(threshold_group ~ ., scales = "free_y", space = "free_y") +
+  scale_color_manual(values = context_cols, name = "Contexte de dépistage") +
+  scale_fill_manual(values = context_cols, name = "Contexte de dépistage") +
+  scale_shape_manual(values = context_shapes, name = "Contexte de dépistage") +
+  scale_x_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.1)) +
+  labs(
+    title = "Sensibilité du LDL-C en fonction du seuil et de type de dépistage",
+    x = "Sensibilité",
+    y = "Étude | Seuil"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    legend.position = "bottom",
+    strip.text.y = element_text(angle = 0, face = "bold")
+  )
+```
+
+# Forest plot : spécificité avec tous les seuils Sustar
+
+Les seuils affichés dans l’axe y sont tous en mg/dL et ordonnés du plus bas en haut au plus élevé en bas. Les valeurs provenant de mmol/L sont arrondies au mg/dL le plus proche.
+
+```{r forest-specificity-sustar, fig.height=7.4, fig.width=10}
+ggplot(dat_display, aes(y = study_label_sp, x = Sp)) +
+  geom_errorbarh(
+    aes(xmin = Sp_wilson_lo, xmax = Sp_wilson_hi, color = context),
+    height = 0.16,
+    linewidth = 0.75
+  ) +
+  geom_point(
+    aes(shape = context, fill = context),
+    size = 4.0,
+    color = "black",
+    stroke = 0.9
+  ) +
+  facet_grid(threshold_group ~ ., scales = "free_y", space = "free_y") +
+  scale_color_manual(values = context_cols, name = "Contexte de dépistage") +
+  scale_fill_manual(values = context_cols, name = "Contexte de dépistage") +
+  scale_shape_manual(values = context_shapes, name = "Contexte de dépistage") +
+  scale_x_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.1)) +
+  labs(
+    title = "Spécificité et seuil de LDL-C",
+    subtitle = "Forest plot descriptif incluant les quatre seuils Sustar 2022; seuils en mg/dL, ordonnés du plus bas au plus élevé",
+    x = "Spécificité",
+    y = "Étude | Seuil"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    legend.position = "bottom",
+    strip.text.y = element_text(angle = 0, face = "bold")
+  )
+```
